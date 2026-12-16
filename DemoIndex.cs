@@ -81,6 +81,43 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public int LastVersion = -1;
         public bool HasSample;
         public bool Carrying;
+        public int MoveVersion;                 // Player: the last position update, when it came and its velocity
+        public uint MoveMs;
+        public float MoveVX, MoveVY, MoveVZ;
+    }
+
+    // The recorder's own player while it has control: the positions the server acknowledged, each at the end of the
+    // move it acknowledged. The client showed that position then, not when the acknowledgement came back one round
+    // trip later (speed between samples against the server's own velocity: 33% median error by arrival, 0.1% by move).
+    sealed class OwnRun
+    {
+        public int Ghost;
+        public TribesGhost Player;
+        public uint Start, End;
+        public int DeadVersion;                 // the last position update seen while it lived
+        public bool Closed;
+        public readonly HashSet<List<double[]>> Samples = new();    // its scene actors' samples
+        public readonly List<(double T, float X, float Y, float Z, float VX, float VY, float VZ)> Path = new();
+
+        public (double X, double Y, double Z) At(double t)
+        {
+            int lo = 0, hi = Path.Count;
+            while (lo < hi) { int mid = (lo + hi) / 2; if (Path[mid].T <= t) lo = mid + 1; else hi = mid; }
+            if (lo == 0 || lo == Path.Count) { var p = Path[lo == 0 ? 0 : lo - 1]; return (p.X, p.Y, p.Z); }
+            var a = Path[lo - 1]; var b = Path[lo];
+            double s = (b.T - a.T) / 1000, u = (t - a.T) / (b.T - a.T);
+            // Further than it could have flown: moved there by the server (a teleporter), all at once.
+            double dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
+            if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > 10 + 120 * s) return (a.X, a.Y, a.Z);
+            return (Hermite(a.X, b.X, a.VX, b.VX, s, u), Hermite(a.Y, b.Y, a.VY, b.VY, s, u), Hermite(a.Z, b.Z, a.VZ, b.VZ, s, u));
+        }
+    }
+
+    // From a to b in s seconds, leaving at va and arriving at vb (m/s); u runs 0 to 1.
+    static double Hermite(double a, double b, double va, double vb, double s, double u)
+    {
+        double u2 = u * u, u3 = u2 * u;
+        return (2 * u3 - 3 * u2 + 1) * a + (u3 - 2 * u2 + u) * s * va + (3 * u2 - 2 * u3) * b + (u3 - u2) * s * vb;
     }
 
     sealed class PlayerAudioTrack
@@ -431,6 +468,12 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             lx = ly = lz = 0;
             return false;
         }
+        // While set, new cues sound from the recorder's player (or around it): they move with it when its path is retimed.
+        (OwnRun Run, float X, float Y, float Z)? ownCue = null;
+        var ownCues = new List<(double[] Cue, OwnRun Run, float X, float Y, float Z)>();
+        OwnRun own = null;
+        var ownRuns = new List<OwnRun>();
+        double ownLag = 0;
         var lastCueMs = new Dictionary<int, uint>();
         void AddSoundCue(uint ms, string wav, int kind, float x, float y, float z, double gain)
         {
@@ -440,7 +483,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             // stacked copies only clip and use up the export's cue budget.
             if (lastCueMs.TryGetValue(sid, out uint lastMs) && ms >= lastMs && ms - lastMs < 38) return;
             lastCueMs[sid] = ms;
-            sounds.Add(new[] { (double)ms, sid, kind, R2(x), R2(y), R2(z), R2(gain) });
+            var cue = new[] { (double)ms, sid, kind, R2(x), R2(y), R2(z), R2(gain) };
+            sounds.Add(cue);
+            if (ownCue is { } oc && kind == 1) ownCues.Add((cue, oc.Run, oc.X, oc.Y, oc.Z));
         }
         void StartLoop(TribesGhost g, int key, uint ms, int soundBlock, float x, float y, float z, double gain, bool follow)
         {
@@ -615,6 +660,30 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             bool changed = !tr.HasSample || flags != tr.LastFlags || weapon != tr.LastWeapon || pack != tr.LastPack ||
                 Math.Abs(x - tr.LastX) + Math.Abs(y - tr.LastY) + Math.Abs(z - tr.LastZ) > 0.05f ||
                 Math.Abs(yaw - tr.LastYaw) > 0.015f || Math.Abs(pitch - tr.LastPitch) > 0.015f;
+            if (g.Player.MoveVersion != tr.MoveVersion)
+            {
+                // Updates for a player the recorder isn't looking at come up to 2 s apart. Follow the curve through both
+                // positions and velocities (median error in a 0.75 s gap: 0.8 m, against 6 m for standing still).
+                double gap = time - tr.MoveMs;
+                double moved = Math.Sqrt((x - tr.LastX) * (x - tr.LastX) + (y - tr.LastY) * (y - tr.LastY) + (z - tr.LastZ) * (z - tr.LastZ));
+                if (changed && tr.HasSample && tr.MoveVersion > 0 && g.Index != stream.ControlGhost && !g.Player.NoInterp &&
+                    ((flags | tr.LastFlags) & (16 | 32)) == 0 && gap is > 300 and <= 3000 && moved > 0.5 && moved / gap < 0.12)
+                {
+                    double turn = Math.IEEERemainder(yaw - tr.LastYaw, 2 * Math.PI);
+                    for (double at = tr.MoveMs; at < time - 50; at += 100)
+                    {
+                        if (at <= tr.LastMs) continue; // the last sample itself, unless it stood still since
+                        double u = (at - tr.MoveMs) / gap;
+                        tr.Actor.Samples.Add(new[] { at,
+                            R2(Hermite(tr.LastX, x, tr.MoveVX, g.Player.VX, gap / 1000, u)),
+                            R2(Hermite(tr.LastY, y, tr.MoveVY, g.Player.VY, gap / 1000, u)),
+                            R2(Hermite(tr.LastZ, z, tr.MoveVZ, g.Player.VZ, gap / 1000, u)),
+                            R3(tr.LastYaw + turn * u), R3(tr.LastPitch + (pitch - tr.LastPitch) * u), tr.LastFlags, tr.LastWeapon, tr.LastPack });
+                    }
+                }
+                tr.MoveVersion = g.Player.MoveVersion; tr.MoveMs = time;
+                tr.MoveVX = g.Player.VX; tr.MoveVY = g.Player.VY; tr.MoveVZ = g.Player.VZ;
+            }
             if (changed)
             {
                 var (sy, sp) = view ?? (yaw, pitch);
@@ -734,13 +803,17 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 { gx = spc.X; gy = spc.Y; gz = spc.Z; hasPos = true; }
                 else if (sg.Index == stream.ControlGhost && sg.Class is "Flier" or "Vehicle" && stream.VehicleControl is { HasPosition: true } svc)
                 { gx = svc.X; gy = svc.Y; gz = svc.Z; hasPos = true; }
+                if (sg.Player != null && own is { Closed: false } && own.Player == sg) ownCue = (own, gx, gy, gz);
                 if (hasPos && Sane(gx, gy, gz)) AddSoundCue(time, s.Name, 1, gx, gy, gz, 0.85);
                 else AddSoundCue(time, s.Name, 0, 0, 0, 0, 0.75);
+                ownCue = null;
             }
             else if (s.Kind == "LocSound" && s.DistanceFraction > 0f && TryListenerPos(out float lx, out float ly, out float lz))
             {
                 float dist = s.DistanceFraction * 160f;
+                if (own is { Closed: false } && own.Ghost == stream.ControlGhost) ownCue = (own, lx, ly, lz);
                 AddSoundCue(time, s.Name, 1, lx + s.DX * dist, ly + s.DY * dist, lz + s.DZ * dist, 0.85);
+                ownCue = null;
             }
             else
             {
@@ -867,6 +940,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             {
                 if (g == null) continue;
                 currentGhosts.Add(g);
+                ownCue = null;
                 if (g.Player == null && g.DataGroup >= 0 && g.HasPosition && Sane(g.X, g.Y, g.Z)) ShapeAudio(g, time);
                 // The scene draws the first mission's terrain: its palette and volumes come from the same mission
                 // (a later mission's palette or .vol set on that terrain renders it as rainbow static).
@@ -917,6 +991,31 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
 
                 if (g.Player != null)
                 {
+                    if (g.Index == stream.ControlGhost && !g.Player.Dead && stream.PlayerControl is { HasPosition: true } opc)
+                    {
+                        if (own == null || own.Player != g || own.Closed) ownRuns.Add(own = new OwnRun { Ghost = g.Index, Player = g, Start = time });
+                        int acked = anchors[^1].FirstMove - 1;
+                        if (acked >= 0 && acked < moveTimes.Count && time + 100.0 - moveTimes[acked] is >= 0 and < 2000) ownLag = time - (moveTimes[acked] + 32.0);
+                        double at = time - ownLag;
+                        if (own.Path.Count == 0 || at > own.Path[^1].T) own.Path.Add((at, opc.X, opc.Y, opc.Z, opc.VX, opc.VY, opc.VZ));
+                        own.End = time; own.DeadVersion = g.Player.MoveVersion;
+                        // The server sends its controlled player's position only here. Without this, its body jumps back to
+                        // where it spawned when it dies, until the server's next update for it.
+                        g.SetPosition(opc.X, opc.Y, opc.Z);
+                    }
+                    else if (own is { Closed: false } && own.Player == g)
+                    {
+                        // Dead: the server's first position for the body ends the path.
+                        if (!g.Player.Dead || time - own.End > 1000) own.Closed = true;
+                        else if (g.Player.MoveVersion != own.DeadVersion)
+                        {
+                            var l = own.Path[^1];
+                            own.Closed = true;
+                            if (Math.Abs(g.X - l.X) + Math.Abs(g.Y - l.Y) + Math.Abs(g.Z - l.Z) < 60)
+                            { own.Path.Add((time, g.X, g.Y, g.Z, g.Player.VX, g.Player.VY, g.Player.VZ)); own.End = time; }
+                        }
+                    }
+                    if (own is { Closed: false } && own.Player == g) ownCue = (own, g.X, g.Y, g.Z);
                     if (lives.TryGetValue(g.Index, out var last) && last.Ghost == g && !last.Dead && g.Player.Dead)
                     {
                         // The armor's die animations carry the death cry (animData SoundPlayerDeath); blown up plays its explosion.
@@ -982,6 +1081,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         int flags = (g.Player.Dead ? 1 : 0) | (g.Player.Jetting ? 2 : 0) | (g.Player.Crouching ? 4 : 0) | (g.Player.Contact ? 8 : 0);
                         RecordPlayerSample(g, g.X, g.Y, g.Z, g.RotZ, g.Player.Pitch, flags);
                     }
+
+                    if (own?.Player == g && activeActors.TryGetValue(g, out var ownTrack)) own.Samples.Add(ownTrack.Actor.Samples);
 
                     // Released, dead, switched away, or out of ammo (an empty weapon held down fires nothing).
                     if (playerAudio.TryGetValue(g, out var loopPat) && loopPat.LoopItem >= 0 &&
@@ -1435,6 +1536,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     }
                 }
             }
+            ownCue = null;
             var removedStatics = new List<TribesGhost>();
             foreach (var kv in activeStatics)
                 if (!currentGhosts.Contains(kv.Key)) removedStatics.Add(kv.Key);
@@ -1584,6 +1686,56 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 route.Add(new(time, rvc.X, rvc.Y, rvc.Z, stream.ControlGhost));
         }
         while (pairedDeaths < deathMarks.Count) PairDeath(deathMarks[pairedDeaths++]);
+
+        // Put the recorder's player where its client showed it at each time (see OwnRun): its samples, its camera and its
+        // sounds. Where its path moved but no packet had come yet, add samples.
+        void Retime(List<double[]> list, OwnRun run, int xi, Func<double[], bool> mine)
+        {
+            int lo = list.FindIndex(s => s[0] >= run.Start);
+            if (lo < 0) return;
+            int hi = lo;
+            while (hi < list.Count && list[hi][0] <= run.End) hi++;
+            var res = new List<double[]>();
+            double[] prev = null;
+            int pi = 0;
+            for (int i = lo; i < hi; i++)
+            {
+                var s = list[i];
+                if (!mine(s)) { res.Add(s); prev = null; continue; }
+                for (; pi < run.Path.Count && run.Path[pi].T < s[0] - 40; pi++)
+                {
+                    var p = run.Path[pi];
+                    if (prev == null || p.T < prev[0] + 40 ||
+                        Math.Abs(p.X - prev[xi]) + Math.Abs(p.Y - prev[xi + 1]) + Math.Abs(p.Z - prev[xi + 2]) <= 0.05) continue;
+                    prev = (double[])prev.Clone();
+                    prev[0] = Math.Round(p.T); prev[xi] = R2(p.X); prev[xi + 1] = R2(p.Y); prev[xi + 2] = R2(p.Z);
+                    int ai = anchorTimes.BinarySearch((uint)p.T);
+                    if (ai < 0) ai = ~ai - 1;
+                    if (ai >= 0 && anchors[ai].Ghost == run.Ghost)
+                    {
+                        var view = PredictView(anchors[ai], p.T);
+                        prev[xi + 3] = R3(view.Yaw); prev[xi + 4] = R3(view.Pitch);
+                    }
+                    if (xi == 1) prev[6] = (int)prev[6] & ~128; // one muzzle flash per shot
+                    res.Add(prev);
+                }
+                var (x, y, z) = run.At(s[0]);
+                s[xi] = R2(x); s[xi + 1] = R2(y); s[xi + 2] = R2(z);
+                res.Add(prev = s);
+            }
+            list.RemoveRange(lo, hi - lo);
+            list.InsertRange(lo, res);
+        }
+        foreach (var run in ownRuns)
+        {
+            Retime(controls, run, 3, s => s[1] == 0 && s[2] == run.Ghost);
+            foreach (var list in run.Samples) Retime(list, run, 1, s => ((int)s[6] & (16 | 32)) == 0);
+        }
+        foreach (var (cue, run, x, y, z) in ownCues)
+        {
+            var now = run.At(cue[0]);
+            cue[3] = R2(cue[3] + now.X - x); cue[4] = R2(cue[4] + now.Y - y); cue[5] = R2(cue[5] + now.Z - z);
+        }
 
         // The recorder's camera turns on every tick, not only when a packet arrives: between two player control
         // samples, add one at each tick end where a recorded move turns the view. Position moves between them only

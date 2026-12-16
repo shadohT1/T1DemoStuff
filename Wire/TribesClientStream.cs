@@ -80,6 +80,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public int MountGhost = -1, MountPoint = -1;
         public readonly TribesItemImage[] Images = new TribesItemImage[8];
         public int Version, ImageVersion;
+        public int MoveVersion;         // position updates received
+        public bool NoInterp;           // the last one asked not to be interpolated to (a teleport)
 
         public TribesPlayerState()
         {

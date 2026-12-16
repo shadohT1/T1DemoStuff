@@ -516,6 +516,66 @@ class IndexTest(unittest.TestCase):
         self.assertAlmostEqual(sample[4], expected_yaw, places=3)
         self.assertAlmostEqual(sample[5], expected_pitch, places=3)
 
+    def test_recorder_moves_at_the_time_of_its_moves(self):
+        # It runs at 20 m/s. Each packet acknowledges a move 100 to 300 ms old: the samples must follow the moves, not
+        # the packets.
+        def control(ack, x):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(True)  # no rates, no events, control
+            w.u(0, 3); w.flag(False); w.u(ack, 32)  # guiMode, scoresVisible, lastMoveAck
+            w.flag(True); w.u(0, 8); w.u(2, 10); w.u(0, 2)  # damage flash, control ghost 2, ping
+            w.f32(0.5); w.flag(True)
+            for v in (x, 20.0, 5.0, 20.0, 0.0, 0.0): w.f32(v)  # pos, vel
+            w.f32(0.1); w.f32(80.0); w.flag(True); w.flag(False); w.u(64, 7); w.flag(False); w.u(0, 4)
+            w.flag(False); w.flag(False); w.flag(False)  # inventory, no ghosts
+            return w.to_bytes()
+        records = [(100, scene_and_wire_packets()[0][1])]
+        for i in range(1, 60):
+            end = 1000 + 32 * i
+            records.append((end - 32, None))
+            if i % 4 == 0:
+                records.append((end + (100, 250, 300, 180)[i // 4 % 4], control(i, end * 0.02)))
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in sorted(records, key=lambda r: r[0]):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet if packet else
+                             struct.pack("<IBB", ms, 1, 1) + struct.pack("<ffffBBBBiff", 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0))
+        recording.extend(struct.pack("<I", 0xffffffff))
+        scene = run_index(recording)["Scene"]
+        last = 1000 + 32 * 56  # the last acknowledged move
+        for name, samples, x in (("camera", scene["Controls"], 3), ("body", scene["Actors"][0]["Samples"][1:], 1)):
+            moving = [s for s in samples if s[0] <= last]
+            self.assertGreater(len(moving), 10, name)
+            for s in moving:
+                self.assertAlmostEqual(s[x], s[0] * 0.02, delta=0.05, msg=f"{name} at {s[0]}")
+
+    def test_far_player_moves_between_sparse_updates(self):
+        # Two updates 1 s apart, 10 m along: the samples between them follow the path instead of standing still.
+        def update(x):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(False)  # no rates, events or control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(2, 3); w.flag(False)
+            for _ in range(7): w.flag(False)  # base, shield, threads, fade, dat, mount, life
+            w.flag(True); w.u(16, 5)
+            w.f32(x); w.f32(20.0); w.f32(5.0)
+            w.flag(True); w.u(10 * 512, 17); w.u(1023, 10); w.u(512, 10); w.flag(False)  # +x
+            w.flag(True); w.u(0, 9)
+            for _ in range(4): w.u(0, 4)
+            for _ in range(3): w.flag(False)
+            w.u(100, 7); w.u(0, 4); w.flag(False)
+            for _ in range(5): w.flag(False)  # anim, recharge, pda, crouch, images
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((100, scene_and_wire_packets()[0][1]), (500, update(50.0)), (1500, update(60.0))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        samples = run_index(recording)["Scene"]["Actors"][0]["Samples"]
+        between = [s for s in samples if 500 <= s[0] <= 1500]
+        self.assertGreaterEqual(len(between), 10)
+        for s in between:
+            self.assertAlmostEqual(s[1], 50 + (s[0] - 500) / 100, delta=0.05, msg=f"at {s[0]}")
+
     def test_modern_150_header(self):
         # 1.50 adds BYTE revision, BYTE schema, UInt32 caps, BYTE tickMs, BYTE snapshotMs after major/minor
         packet = message_packet(("MidAirDisc", "Ada", "Bea", "1.2"))
