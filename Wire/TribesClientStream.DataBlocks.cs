@@ -87,7 +87,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (f.Flag("cone.vec")) { f.SignedUF("x", 10); f.SignedUF("y", 10); f.Flag("zneg"); }
                     if (f.Flag("cone.outvol")) f.F("outvol");
                     if (f.Flag("min")) f.F("min");
-                    if (f.Flag("max")) f.F("max");
+                    if (f.Flag("max")) SoundProfileRanges[block] = f.F("max");
                     break;
                 case GSound:
                     SoundNames[block] = Str(f, "wav"); f.UF("priority", 6); SoundProfiles[block] = f.Block("profile", GSoundProfile);
@@ -147,15 +147,16 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                         ImageMounts[block] = new[] { mountPoint, mo.X, mo.Y, mo.Z, mr.X, mr.Y, mr.Z, weaponType };
                     }
                     ImageAmmoTypes[block] = f.I("ammoType");
-                    f.F("activateTime");
+                    ImageActivateTimes[block] = f.F("activateTime");
                     ImageFireTimes[block] = f.F("fireTime");
-                    f.F("reloadTime"); f.F("spinUpTime"); f.F("spinDownTime"); f.F("mass");
+                    ImageReloadTimes[block] = f.F("reloadTime"); f.F("spinUpTime"); f.F("spinDownTime"); f.F("mass");
                     for (int i = 0; i < 6; i++)
                     {
                         int sfx = f.Block("sfx" + i, GSound);
                         if (sfx < 0) continue;
                         if (i == 0) ImageActivateSounds[block] = sfx;
                         else if (i == 1) ImageFireSounds[block] = sfx;
+                        else if (i == 2) ImageReadySounds[block] = sfx;
                         else if (i == 3) ImageReloadSounds[block] = sfx;
                         else if (i == 4) ImageSpinUpSounds[block] = sfx;
                         else if (i == 5) ImageSpinDownSounds[block] = sfx;
@@ -175,10 +176,10 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     SensorData(f);
                     break;
                 case 9:
-                    VehicleData(f);
+                    VehicleData(f, group, block);
                     break;
                 case 10:
-                    VehicleData(f);
+                    VehicleData(f, group, block);
                     f.F("maxBank"); f.F("maxPitch"); f.F("lift"); f.F("maxAlt"); f.F("maxVertical"); f.F("accel"); f.F("groundDamageScale");
                     break;
                 case 13:
@@ -267,6 +268,15 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public readonly System.Collections.Generic.Dictionary<int, int[]> MoverSounds = new System.Collections.Generic.Dictionary<int, int[]>();
         public readonly System.Collections.Generic.Dictionary<int, int[]> TurretSounds = new System.Collections.Generic.Dictionary<int, int[]>();
 
+        // Vehicle slots: fire, crash, mount, dismount, idle, move. A projectile's sound plays while it flies.
+        public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int[]> VehicleSounds = new System.Collections.Generic.Dictionary<(int, int), int[]>();
+        public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int> ProjectileSounds = new System.Collections.Generic.Dictionary<(int, int), int>();
+        public readonly System.Collections.Generic.Dictionary<int, float> SoundProfileRanges = new System.Collections.Generic.Dictionary<int, float>();
+
+        // How far a sound carries (its profile's maxDistance), 0 when the profile gives none.
+        public float SoundRange(int soundBlock) =>
+            SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileRanges.TryGetValue(p, out float max) ? max : 0f;
+
         // Profile flag 2 is the loop bit in stock data (thrust, generator, machinegun, elf_fire, turret_whir).
         public bool SoundLoops(int soundBlock) =>
             SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileFlags.TryGetValue(p, out int fl) && (fl & 2) != 0;
@@ -317,6 +327,10 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public readonly System.Collections.Generic.Dictionary<int, int> ImageSpinUpSounds = new System.Collections.Generic.Dictionary<int, int>();
         public readonly System.Collections.Generic.Dictionary<int, int> ImageSpinDownSounds = new System.Collections.Generic.Dictionary<int, int>();
         public readonly System.Collections.Generic.Dictionary<int, float> ImageFireTimes = new System.Collections.Generic.Dictionary<int, float>();
+        // A ready weapon hums (disc launcher, mortar) once it has been drawn, or has fired and reloaded.
+        public readonly System.Collections.Generic.Dictionary<int, int> ImageReadySounds = new System.Collections.Generic.Dictionary<int, int>();
+        public readonly System.Collections.Generic.Dictionary<int, float> ImageActivateTimes = new System.Collections.Generic.Dictionary<int, float>();
+        public readonly System.Collections.Generic.Dictionary<int, float> ImageReloadTimes = new System.Collections.Generic.Dictionary<int, float>();
         public readonly System.Collections.Generic.Dictionary<int, int> ExplosionSounds = new System.Collections.Generic.Dictionary<int, int>();
         public readonly System.Collections.Generic.Dictionary<int, string> ExplosionShapes = new System.Collections.Generic.Dictionary<int, string>();
         public readonly System.Collections.Generic.Dictionary<int, string> ArmorFlameShapes = new System.Collections.Generic.Dictionary<int, string>();
@@ -332,11 +346,13 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             return item;
         }
 
-        void VehicleData(Fields f)
+        void VehicleData(Fields f, int group, int block)
         {
             StaticBaseData(f);
             f.F("mass"); f.F("drag"); f.F("density"); f.F("maxSpeed"); f.F("minSpeed"); f.B("visibleDriver"); f.I("driverPose");
-            for (int i = 0; i < 6; i++) f.Block("sfx" + i, GSound);
+            var sfx = new int[6];
+            for (int i = 0; i < 6; i++) sfx[i] = f.Block("sfx" + i, GSound);
+            VehicleSounds[(group, block)] = sfx;
             for (int i = 0; i < 4; i++) f.Raw("suspension", 96);
         }
 
@@ -347,7 +363,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             if (group >= 0 && block >= 0 && expId >= 0) ProjectileExplosions[(group, block)] = expId;
             f.I("expRand"); f.Flag("collideOwner"); f.I("graceMs"); f.F("radius"); f.F("mass");
             f.F("muzzleVel"); f.F("terminalVel"); f.F("accel"); f.F("totalTime"); f.F("liveTime"); f.F("specialTime");
-            f.Flag("special"); f.F("lightRange"); f.F("r"); f.F("g"); f.F("b"); f.I("sound"); f.F("explosionRadius");
+            f.Flag("special"); f.F("lightRange"); f.F("r"); f.F("g"); f.F("b"); int flySound = f.I("sound"); f.F("explosionRadius");
+            if (group >= 0 && block >= 0 && flySound >= 0) ProjectileSounds[(group, block)] = flySound;
             if (VersionMinor >= 2) { f.I("v12a"); f.Raw("v12b", 32); }
         }
     }

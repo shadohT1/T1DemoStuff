@@ -505,7 +505,11 @@
       } else {
         src.connect(g); g.connect(master);
       }
-      if (c.dur > 0) { src.loop = true; src.start(c.t); src.stop(c.t + c.dur); }
+      if (c.gain2 !== undefined) {
+        g.gain.setValueAtTime(Math.max(0, Math.min(1.2, c.gain)), c.t);
+        g.gain.linearRampToValueAtTime(Math.max(0, Math.min(1.2, c.gain2)), c.t + c.dur);
+      }
+      if (c.dur > 0) { src.loop = true; src.start(c.t, (c.off || 0) % buf.duration); src.stop(c.t + c.dur); }
       else src.start(c.t);
     }
 

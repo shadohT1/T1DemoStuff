@@ -481,7 +481,7 @@ function frame(now) {
     else {
       update(position + dt * spd);
       audio.step(demo, prevPos, position, renderer3d.lastCam, spd);
-      audio.updateLoops(demo, renderer3d.lastCam, renderer3d.lastPlayers, !isRoute2D(), spd);
+      audio.updateLoops(demo, renderer3d.lastCam, renderer3d.lastMovers, !isRoute2D(), spd);
     }
     if (position >= demo.duration / 1000 || (usingVideo() && video.ended)) pause();
     needRedraw = false;
@@ -922,7 +922,7 @@ async function renderSegmentsToVideo(segments, format, filename) {
         camFor: (item, sec) => {
           if (use2d) return null;
           renderer3d.render(item, sec, { w: 320, h: 180 });
-          return renderer3d.lastCam;
+          return { ...renderer3d.lastCam, movers: renderer3d.lastMovers };
         },
         isAborted: () => exportAborted,
         onStatus: msg => say(msg)
@@ -951,7 +951,7 @@ async function renderSegmentsToVideo(segments, format, filename) {
     const audioPayload = audio.muted ? { duration: 0, audioCues: [] } : audio.collectExportCues(segments, (item, sec) => {
       if (use2d) return null;
       renderer3d.render(item, sec, { w: 320, h: 180 });
-      return renderer3d.lastCam;
+      return { ...renderer3d.lastCam, movers: renderer3d.lastMovers };
     });
     const startRes = await (await fetch(`/api/render/start?format=${encodeURIComponent(format)}&fps=${fps}`, {
       method: 'POST',

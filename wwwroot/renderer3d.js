@@ -353,7 +353,7 @@
       z += (next[3] - (a[3] + a[6] * span + 0.5 * g * span * span)) * w;
     }
     const totalAge = Math.max(0, (ms - list[0][0]) / 1000);
-    return { cls: actor.class, shape: actor.shape || '', x, y, z, vx: a[4], vy: a[5], vz: a[6] + g * age, age, totalAge, resting, exploded: false, beam: false };
+    return { ghost: actor.ghost, cls: actor.class, shape: actor.shape || '', x, y, z, vx: a[4], vy: a[5], vz: a[6] + g * age, age, totalAge, resting, exploded: false, beam: false };
   }
 
   function sampleControl(controls, ms) {
@@ -2756,6 +2756,7 @@
         }
       }
       this.lastPlayers = players;
+      this.lastMovers = [...players, ...vehicles, ...projectiles]; // what a looping sound can follow
       const ctrl = sampleControl(scene.controls, ms);
       const cam = this._resolveCamera(demo, ms, players, vehicles, ctrl);
       const basis = cameraBasis(cam.yaw, cam.pitch);

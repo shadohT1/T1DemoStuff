@@ -132,6 +132,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public uint PrevMs, LastLandMs, LastStepMs;
         public float StepDist;
         public bool RightFoot;
+        public uint ReadyAt;        // when the weapon in hand is drawn or reloaded
         public int LoopItem = -1;   // weapon whose looping fire sound (chaingun, ELF) is playing
         public uint CreatedMs;
         public bool SpawnChecked;
@@ -474,6 +475,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         OwnRun own = null;
         var ownRuns = new List<OwnRun>();
         double ownLag = 0;
+        var vehicleAudio = new Dictionary<TribesGhost, (int Fire, int Crash)>();
         var lastCueMs = new Dictionary<int, uint>();
         void AddSoundCue(uint ms, string wav, int kind, float x, float y, float z, double gain)
         {
@@ -487,11 +489,14 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             sounds.Add(cue);
             if (ownCue is { } oc && kind == 1) ownCues.Add((cue, oc.Run, oc.X, oc.Y, oc.Z));
         }
-        void StartLoop(TribesGhost g, int key, uint ms, int soundBlock, float x, float y, float z, double gain, bool follow)
+        // Loop keys: 0 weapon fire, 1 ambient, 2 mover, 3 turret fire, 4 weapon ready, 5 pack, 6 projectile, 7 vehicle engine, 8 vehicle idle.
+        // ranged: it fades out at its profile's maxDistance. ponytail: the louder, older loops keep the viewer's own
+        // longer curve; give them their ranges too if the mix should match the game's.
+        void StartLoop(TribesGhost g, int key, uint ms, int soundBlock, float x, float y, float z, double gain, bool follow, bool ranged = false)
         {
             if (openLoops.ContainsKey((g, key)) || !stream.SoundNames.TryGetValue(soundBlock, out var wav)) return;
             int sid = SoundFileId(wav);
-            if (sid >= 0) openLoops[(g, key)] = new double[] { ms, 0, sid, follow ? g.Index : -1, R2(x), R2(y), R2(z), R2(gain) };
+            if (sid >= 0) openLoops[(g, key)] = new double[] { ms, 0, sid, follow ? g.Index : -1, R2(x), R2(y), R2(z), R2(gain), ranged ? stream.SoundRange(soundBlock) : 0 };
         }
         void EndLoop(TribesGhost g, int key, uint ms)
         {
@@ -567,7 +572,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         }
         void EndGhostSounds(TribesGhost g, uint ms)
         {
-            for (int key = 0; key < 4; key++) EndLoop(g, key, ms);
+            for (int key = 0; key < 9; key++) EndLoop(g, key, ms);
             if (shapeAudio.Remove(g, out var sa)) for (int i = 0; i < 3; i++) CloseShapeRun(sa, i, ms);
         }
         void EndAllGhostSounds(uint ms)
@@ -1091,6 +1096,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         EndLoop(g, 0, time);
                         loopPat.LoopItem = -1;
                     }
+                    if (g.Player.Dead || !g.Player.Images[1].Trigger) EndLoop(g, 5, time);
                     // Detect weapon firing, weapon switching, reload, spinup/spindown, hard landings, and footsteps
                     bool firedNow = false;
                     if (!playerAudio.TryGetValue(g, out var pat))
@@ -1139,6 +1145,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             }
                             pat.WeaponItem = w0Img.Type;
                             pat.PrevWeaponImage = curImgBlock;
+                            EndLoop(g, 4, time);
+                            pat.ReadyAt = time + (uint)(1000 * Math.Clamp(stream.ImageActivateTimes.GetValueOrDefault(curImgBlock), 0f, 5f));
                         }
 
                         // Chaingun spin-up / spin-down (sfxSpinUp / sfxSpinDown)
@@ -1170,6 +1178,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             {
                                 pat.ImageTypes[slot] = img.Type;
                                 pat.FireCounts[slot] = img.FireCount;
+                                if (slot == 1) EndLoop(g, 5, time);
                                 continue;
                             }
                             if (img.Type >= 0 && img.FireCount != pat.FireCounts[slot])
@@ -1178,6 +1187,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                                 if (slot == 0)
                                 {
                                     firedNow = true;
+                                    EndLoop(g, 4, time);
+                                    pat.ReadyAt = time + (uint)(1000 * Math.Clamp(stream.ImageFireTimes.GetValueOrDefault(curImgBlock) +
+                                        stream.ImageReloadTimes.GetValueOrDefault(curImgBlock), 0f, 10f));
                                     if (g.Index == stream.ControlGhost) localFireSeq++;
                                 }
                                 if (stream.Items.TryGetValue(img.Type, out var item) && item.Image >= 0)
@@ -1196,6 +1208,11 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                                                 StartLoop(g, 0, time, sndBlock, px, py, pz + 1.4f, 0.85, true);
                                                 pat.LoopItem = img.Type;
                                             }
+                                        }
+                                        // A pack in use (shield, jammer) hums while it is on; switching it off is no sound.
+                                        else if (slot == 1 && stream.SoundLoops(sndBlock))
+                                        {
+                                            if (img.Trigger && !g.Player.Dead) StartLoop(g, 5, time, sndBlock, px, py, pz + 1.4f, 0.5, true, true);
                                         }
                                         else AddSoundCue(time, wav, 1, px, py, pz + 1.4f, 0.85);
                                     }
@@ -1287,6 +1304,12 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         pat.PrevMs = time;
                         pat.HasPos = true;
                     }
+                    // The disc launcher's and the mortar's hum: loaded and ready in hand.
+                    if (!g.Player.Dead && g.Player.Images[0] is { Type: >= 0, Ammo: true } hand && hasPlayerPos && Sane(px, py, pz) &&
+                        stream.Items.TryGetValue(hand.Type, out var handItem) && stream.ImageReadySounds.TryGetValue(handItem.Image, out int humSnd) &&
+                        stream.SoundLoops(humSnd))
+                        StartLoop(g, 4, Math.Max(time, pat.ReadyAt), humSnd, px, py, pz + 1.4f, 0.45, true, true);
+                    else EndLoop(g, 4, time);
                     // The recorder respawns as a new player ghost with its weapon already mounted: the mount plays the
                     // weapon's activate sound as a switch does, when control (and the Recorded camera) passes to it.
                     // The ghost arrives about 5 s before control. Not for the recording's first player ghost.
@@ -1378,6 +1401,11 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             }
                         }
                         int flags = (pr.Exploded ? 1 : 0) | (isBeam ? 2 : 0) | rest;
+                        // Discs, plasma, rockets and missiles sound while they fly.
+                        if (flags == 0 && !explodedProjectiles.Contains(g) &&
+                            stream.ProjectileSounds.TryGetValue((g.DataGroup, g.DataBlock), out int flySnd) && stream.SoundLoops(flySnd))
+                            StartLoop(g, 6, time, flySnd, px, py, pz, 0.7, true, true);
+                        else EndLoop(g, 6, time);
                         bool changed = !tr.HasSample || pr.Version != tr.LastVersion || flags != tr.LastFlags ||
                             Math.Abs(px - tr.LastX) + Math.Abs(py - tr.LastY) + Math.Abs(pz - tr.LastZ) > 0.1f;
                         if (changed)
@@ -1468,6 +1496,21 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     }
                     if (hasVehPos && Sane(vx, vy, vz))
                     {
+                        if (stream.VehicleSounds.TryGetValue((g.DataGroup, g.DataBlock), out var vs))
+                        {
+                            if (!vehicleAudio.TryGetValue(g, out var va)) va = (g.FireCount, g.CrashCount);
+                            // As the game's client: the idle sound runs as long as the vehicle is there, and state 2 (under
+                            // power) adds the engine. Mount and dismount come as the server's sound events.
+                            if (g.DamageState == 2) EndLoop(g, 8, time);
+                            else if (vs[4] >= 0 && stream.SoundLoops(vs[4])) StartLoop(g, 8, time, vs[4], vx, vy, vz, 0.5, true, true);
+                            if (g.MachineState != 2) EndLoop(g, 7, time);
+                            else if (vs[5] >= 0 && stream.SoundLoops(vs[5])) StartLoop(g, 7, time, vs[5], vx, vy, vz, 0.7, true, true);
+                            if (g.FireCount != va.Fire && vs[0] >= 0 && stream.SoundNames.TryGetValue(vs[0], out var shotWav))
+                                AddSoundCue(time, shotWav, 1, vx, vy, vz, 0.85);
+                            if (g.CrashCount != va.Crash && vs[1] >= 0 && stream.SoundNames.TryGetValue(vs[1], out var crashWav))
+                                AddSoundCue(time, crashWav, 1, vx, vy, vz, 0.85);
+                            vehicleAudio[g] = (g.FireCount, g.CrashCount);
+                        }
                         ExpandBounds(vx, vy, vz);
                         if (!activeActors.TryGetValue(g, out var tr))
                         {

@@ -214,13 +214,15 @@ app.MapPost("/api/render/start", async (HttpRequest req) => {
                 var cues = new List<AudioCueMix>();
                 foreach (var item in cEl.EnumerateArray())
                 {
-                    if (cues.Count >= 4000) break;
+                    if (cues.Count >= 50000) break;
                     double t = item.TryGetProperty("t", out var tv) && tv.TryGetDouble(out var td) ? td : -1;
                     string file = item.TryGetProperty("file", out var fv) ? fv.GetString() : null;
                     float gain = item.TryGetProperty("gain", out var gv) && gv.TryGetSingle(out var gf) ? gf : 0.8f;
                     float pan = item.TryGetProperty("pan", out var pv) && pv.TryGetSingle(out var pf) ? pf : 0f;
                     double dur = item.TryGetProperty("dur", out var uv) && uv.TryGetDouble(out var ud) ? ud : 0;
-                    if (!string.IsNullOrEmpty(file)) cues.Add(new AudioCueMix(t, file, gain, pan, dur));
+                    float gain2 = item.TryGetProperty("gain2", out var g2v) && g2v.TryGetSingle(out var g2f) ? g2f : gain;
+                    double off = item.TryGetProperty("off", out var ov) && ov.TryGetDouble(out var od) && od is > 0 and < 1e6 ? od : 0;
+                    if (!string.IsNullOrEmpty(file)) cues.Add(new AudioCueMix(t, file, gain, pan, dur, gain2, off));
                 }
                 if (cues.Count > 0)
                     hasAudio = await assets.BuildExportAudioWavAsync(ffmpeg, audioWav, duration, cues, req.HttpContext.RequestAborted);

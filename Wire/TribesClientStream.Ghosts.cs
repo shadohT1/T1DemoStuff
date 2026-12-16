@@ -228,9 +228,14 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 if (f.Flag("move")) { Move(f); f.UF("speed", 10); f.F("lift"); f.U("skip", 4); }
             }
             if (f.Flag("speed")) { f.UF("speed", 10); f.UF("desired", 10); }
-            if (f.Flag("fire")) f.U("count", 2);
-            if (f.Flag("damage")) f.U("level", 6);
-            if (f.Flag("sound")) f.U("state", 2);
+            if (f.Flag("fire")) g.FireCount = f.U("count", 2);
+            if (f.Flag("damage"))
+            {
+                float level = f.UF("level", 6);
+                if (level > g.DamageLevel && g.Updates > 0) g.CrashCount++; // the client plays the crash sound here
+                g.DamageLevel = level;
+            }
+            if (f.Flag("sound")) g.MachineState = f.U("state", 2); // engine: 2 under power, else 0 or 1
         }
 
         const float PlayerMaxPitch = 88f * (float)System.Math.PI / 180f;
