@@ -31,6 +31,12 @@ if (args.Length == 3 && args[0] == "--cut")
     }
     return;
 }
+if (args.Length == 5 && args[0] == "--clip")
+{
+    uint Ms(string seconds) => (uint)Math.Round(double.Parse(seconds, CultureInfo.InvariantCulture) * 1000);
+    File.WriteAllBytes(args[4], ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingCut.Clip(File.ReadAllBytes(args[1]), Ms(args[2]), Ms(args[3])));
+    return;
+}
 if (args.Length == 4 && args[0] == "--prints")
 {
     File.WriteAllBytes(args[3], ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingPrints.Insert(File.ReadAllBytes(args[1]), ParsePrints(File.ReadAllText(args[2]))));
@@ -139,6 +145,8 @@ app.MapPost("/api/cut", async (HttpRequest req) => {
         .Select(s => uint.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out uint ms) ? ms : throw new InvalidDataException("Invalid mission time.")).ToList();
     return Results.Bytes(ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingCut.Pack(bytes, missions), "application/octet-stream");
 });
+app.MapPost("/api/clip", async (HttpRequest req, uint from, uint to) =>
+    Results.Bytes(ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingCut.Clip(await RecordingBody(req), from, to), "application/octet-stream"));
 app.MapPost("/api/native",async (HttpRequest req) => {
     if (string.IsNullOrEmpty(game)) throw new InvalidOperationException("Set TRIBES_HOME to the folder that contains Tribes.exe. Restart Demo Studio.");
     var bytes = await RecordingBody(req);

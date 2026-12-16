@@ -1,8 +1,10 @@
-// Split a recording that changes map into one standalone recording per mission.
+// Split a recording that changes map into one standalone recording per mission, or cut one time range out of it.
 // A later mission still needs what the server sent only once: the datablocks, the connect-time remote calls, the
 // roster, and the ghosts that outlive a mission reset (the recorder's camera, each mission's leaked volume). Its
 // file starts with those events and ghost updates, copied bit for bit from the earlier packets, then the mission's
 // own records. The guaranteed event sequence and the move acks are renumbered to match what was dropped.
+// A clip from the middle of a mission also gets, at time 0, what that mission had sent by then: its events that
+// aren't over at once, every update of the ghosts still there, and the inventory.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -16,6 +18,12 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         // PlayerTeamChange, SelectCommander, TargetName, PlayerSkin.
         static readonly HashSet<int> Lasting = new HashSet<int> { 1112, 1103, 1099, 1100, 1101, 1106, 1110, 1117, 1122 };
         const int RemoteCall = 1032;
+
+        // Over as soon as they arrive, so a clip leaves out the ones before it: SimMessage, SimAction, SfxSound,
+        // SoundSequence, PlayerSay, PlayerCommand, LocSound, Voice, Sound, PingPL; prints and kill reports.
+        static readonly HashSet<int> Passing = new HashSet<int> { 1025, 1035, 1039, 1059, 1107, 1109, 1116, 1119, 1120, 1121 };
+        static readonly HashSet<string> PassingCalls = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "bp", "cp", "tp", "BottomPrint", "CenterPrint", "TopPrint", "KillTrak", "KillUpdate", "MidAirDisc", "MidAirNade", "FlagCaptured" };
 
         // missionMs: when each mission the studio lists begins (info.missions). A file starts at the last reset at or
         // before each one after the first; a reset in between (a restart, or a recording that ends before the next
@@ -75,6 +83,106 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             return maps;
         }
 
+        // fromMs to toMs as a recording of its own, starting at 0 ms.
+        public static byte[] Clip(byte[] bytes, uint fromMs, uint toMs)
+        {
+            var rec = TribesRecording.Parse(bytes);
+            int n = rec.Packets.Count, s = rec.Packets.FindIndex(p => p.TimeMs >= fromMs);
+            if (toMs <= fromMs || s < 0) throw new InvalidDataException("That range holds no part of the recording.");
+            int e = rec.Packets.FindIndex(s, p => p.TimeMs > toMs);
+            if (e < 0) e = n;
+            if (e == s) throw new InvalidDataException("That range holds no part of the recording.");
+
+            var stream = new TribesClientStream((int)rec.VersionMinor);
+            var layouts = new Layout[n];
+            var created = new Dictionary<TribesGhost, int>();
+            var uses = new List<(TribesGhost Ghost, TribesGhost Other)>();
+            var passing = new HashSet<(int, int)>();
+            int mission = 0, connectEnd = -1, control = -1, at = 0;
+            TribesGhost controlled = null;
+            stream.RemoteCallReceived += call => { if (call.Length > 0 && PassingCalls.Contains(call[0])) passing.Add((at, layouts[at].Events.Count)); };
+            var alive = new HashSet<TribesGhost>();
+            var fixtures = new HashSet<TribesGhost>();
+            TribesBitWriter inventory = null;
+            for (int i = 0; i < e; i++)
+            {
+                if (i == s)
+                {
+                    foreach (var g in stream.Ghosts) if (g != null) alive.Add(g);
+                    // The map's own objects stay known when they go out of range: the viewer goes on showing them.
+                    foreach (var (g, born) in created)
+                        if (born >= mission && g.Class is "StaticShape" or "Turret" or "Sensor" or "InteriorShape" or "FearInteriorShape") fixtures.Add(g);
+                    if (control >= 0 && alive.Contains(controlled)) inventory = ControlNow(rec.Packets[control].Data, layouts[control], stream);
+                }
+                at = i;
+                stream.Layout = layouts[i] = new Layout();
+                int resets = stream.MissionResets;
+                try { stream.ReadPacket(rec.Packets[i].Data); }
+                catch (TribesDecodeException x)
+                {
+                    throw new InvalidDataException($"Can't cut this range: decoding stopped at {rec.Packets[i].TimeMs / 1000.0:0.00}s: {x.Message}");
+                }
+                if (i < s && stream.MissionResets != resets) mission = i;
+                if (connectEnd < 0 && stream.DataBlocksFinished) connectEnd = i;
+                if (layouts[i].ControlObject >= 0) (control, controlled) = stream.ControlGhost < stream.Ghosts.Length - 1 ? (i, stream.Ghosts[stream.ControlGhost]) : (-1, null);
+                foreach (var g in layouts[i].GhostList)
+                {
+                    if (g.Create) created[g.Ghost] = i;
+                    if (i >= s) continue;
+                    void Use(int other) { if (other >= 0 && other < stream.Ghosts.Length && stream.Ghosts[other] is { } o) uses.Add((g.Ghost, o)); }
+                    if (g.Ghost.Player != null) Use(g.Ghost.Player.MountGhost);
+                    if (g.Ghost.Projectile != null) { Use(g.Ghost.Projectile.Shooter); Use(g.Ghost.Projectile.Target); }
+                }
+            }
+
+            // The ghosts there at the start, and any that one of them rode or was fired by: their updates name it.
+            var kept = new HashSet<TribesGhost>(alive);
+            kept.UnionWith(fixtures);
+            for (bool more = true; more;)
+            {
+                more = false;
+                foreach (var (g, other) in uses) if (kept.Contains(g) && kept.Add(other)) more = true;
+            }
+            bool Keep(TribesGhost g) => kept.Contains(g) || created.TryGetValue(g, out int born) && born >= s;
+            return Mission(bytes, rec, layouts, s, e, rec.Packets[s].Offset, e < n ? rec.Packets[e].Offset : int.MaxValue,
+                connectEnd, kept, Keep, mission, fromMs, passing, inventory?.ToArray());
+        }
+
+        // A packet with only the stream's present control state: the last control sent, with the whole inventory (and
+        // station list) instead of the change since the one before. No move is acknowledged yet.
+        // ponytail: the commander map's target list is left out; the server refreshes it while that screen is open.
+        static TribesBitWriter ControlNow(byte[] src, Layout L, TribesClientStream stream)
+        {
+            var b = new TribesBitWriter();
+            b.Flag(false); b.Flag(false); b.Flag(false); // no rate updates, no events
+            Copy(b, src, L.Control, L.Ack);
+            b.UInt(0xffffffff, 32);
+            Copy(b, src, L.Ack + 32, L.ControlObject);
+            if (stream.GuiMode == TribesClientStream.InventoryGuiMode)
+            {
+                for (int i = 0; i < 16; i++)
+                {
+                    b.Flag(true); b.Int(i, 4);
+                    b.Flag(true); b.UInt(stream.Shopping[i], 32);
+                    b.Flag(true); b.UInt(stream.Buying[i], 32);
+                }
+                b.Flag(false);
+            }
+            b.Flag(true); // clear
+            for (int type = 0; type < stream.Inventory.Length; type++)
+                for (int left = stream.Inventory[type]; left != 0;)
+                {
+                    int step = Math.Clamp(left, -511, 511);
+                    b.Flag(true); b.Int(type, 8); b.SignedInt(step, 10);
+                    left -= step;
+                }
+            b.Flag(false);
+            if (stream.GuiMode == TribesClientStream.CommandGuiMode) { b.Int(0, 8); b.Flag(false); }
+            else if (stream.GuiMode == TribesClientStream.PlayGuiMode) { b.Flag(false); b.Flag(false); }
+            b.Flag(false); // no ghosts
+            return b;
+        }
+
         // Packed for the browser: u32 count, then per mission u32 start ms, u32 length, the recording.
         public static byte[] Pack(byte[] bytes, IReadOnlyList<uint> missionMs)
         {
@@ -87,8 +195,12 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         }
 
         static byte[] Mission(byte[] bytes, TribesRecording rec, Layout[] layouts, int s, int e, int from, int to,
-            int connectEnd, HashSet<TribesGhost> kept, Func<TribesGhost, bool> keep)
+            int connectEnd, HashSet<TribesGhost> kept, Func<TribesGhost, bool> keep,
+            int mission = -1, uint startMs = 0, HashSet<(int, int)> passing = null, byte[] control = null)
         {
+            // A clip (passing set) starts inside the mission that began with packet `mission`; a map's file at its start.
+            bool clip = passing != null;
+            if (!clip) { mission = s; startMs = rec.Packets[s].TimeMs; }
             var o = new MemoryStream();
             var w = new BinaryWriter(o);
             w.Write(bytes, 0, rec.HeaderLength);
@@ -110,8 +222,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 }
             var present = new HashSet<(int, int)>(connection.Values);
 
-            bool Wanted(Item it) =>
-                Lasting.Contains(it.Ev.Tag) && (!connectionOf.TryGetValue((it.I, it.J), out var c) || present.Contains(c))
+            bool Wanted(Item it) => it.I >= mission
+                ? !Passing.Contains(it.Ev.Tag) && !passing.Contains((it.I, it.J)) && (!connectionOf.TryGetValue((it.I, it.J), out var now) || present.Contains(now))
+                : Lasting.Contains(it.Ev.Tag) && (!connectionOf.TryGetValue((it.I, it.J), out var c) || present.Contains(c))
                 || it.Ev.Tag == RemoteCall && it.I <= connectEnd;
 
             // The earlier packets, cut down to the lasting events and ghosts, at time 0. Ordered events are
@@ -130,7 +243,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     var it = new Item { Src = rec.Packets[i].Data, Ev = layouts[i].Events[j], I = i, J = j };
                     if (!it.Ev.Ordered) { if (Wanted(it)) items.Add(it); continue; }
                     if (origNext < 0) origNext = newNext = it.Ev.Seq;
-                    if (((it.Ev.Seq - origNext) & 0x7f) >= 64 || pending.ContainsKey(it.Ev.Seq)) continue; // resent
+                    // The server sends up to 126 events past the next one due (a lost packet can hold 64 and more); only
+                    // the one just delivered is a resent one.
+                    if (((it.Ev.Seq - origNext) & 0x7f) == 127 || pending.ContainsKey(it.Ev.Seq)) continue;
                     it.Seq = -2;
                     items.Add(it);
                     pending[it.Ev.Seq] = it;
@@ -157,8 +272,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 var ghosts = L.GhostList.FindAll(g => kept.Contains(g.Ghost));
                 // No ghost-always done here: the client would finish loading a mission whose world was left out.
                 // The mission's own one comes after its reset.
-                bool done = false;
-                if (events.Count == 0 && ghosts.Count == 0) continue;
+                bool done = i >= mission && L.DoneFlag >= 0 && Bit(src, L.DoneFlag);
+                if (events.Count == 0 && ghosts.Count == 0 && !done) continue;
 
                 var b = new TribesBitWriter();
                 Copy(b, src, 0, L.EventsFlag); // rate updates
@@ -179,19 +294,20 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 Record(w, 0, b.ToArray());
             }
 
+            if (control != null) Record(w, 0, control);
+
             // Moves are numbered from the recording's start and the server acks that number: shift every ack by the
             // moves dropped. One still acking a dropped move reads as none acked yet (-1).
             int dropMoves = 0;
             foreach (var r in rec.Records)
                 if (r.Offset < from && bytes[r.Offset + 4] == 1 && bytes[r.Offset + 5] == 1) dropMoves++;
 
-            uint t0 = rec.Packets[s].TimeMs;
             int p = s;
             foreach (var r in rec.Records)
             {
                 if (r.Offset < from || r.Offset >= to) continue;
                 uint time = BitConverter.ToUInt32(bytes, r.Offset);
-                time = time > t0 ? time - t0 : 0;
+                time = time > startMs ? time - startMs : 0;
                 if (bytes[r.Offset + 4] != 0xff)
                 {
                     Record(w, time, bytes.AsSpan(r.Offset + 4, r.End - r.Offset - 4).ToArray(), raw: true);

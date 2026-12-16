@@ -14,7 +14,7 @@
 
   function ensureWorker() {
     if (worker) return worker;
-    const url = new URL('wasm-worker.js?v=4', document.baseURI);
+    const url = new URL('wasm-worker.js?v=5', document.baseURI);
     worker = new Worker(url, { type: 'module' });
     worker.onmessage = ev => {
       const msg = ev.data || {};
@@ -133,6 +133,18 @@
       }
       const buf = await file.arrayBuffer();
       return callWorker('cutByMap', { buffer: buf, missions: missionMs }, [buf]);
+    },
+
+    // fromMs to toMs of a recording as a recording of its own.
+    async clip(file, fromMs, toMs) {
+      if (!initialized) await this.init();
+      if (!isWeb) {
+        const r = await fetch(`/api/clip?from=${fromMs}&to=${toMs}`, { method: 'POST', headers: { 'X-Studio-Key': apiKey }, body: file });
+        if (!r.ok) throw Error((await r.text()) || r.statusText);
+        return r.arrayBuffer();
+      }
+      const buf = await file.arrayBuffer();
+      return callWorker('clip', { buffer: buf, from: fromMs, to: toMs }, [buf]);
     },
 
     async ensureSession(volumes, palette, ted, onProgress) {

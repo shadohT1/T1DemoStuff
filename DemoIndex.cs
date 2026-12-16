@@ -475,12 +475,14 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         OwnRun own = null;
         var ownRuns = new List<OwnRun>();
         double ownLag = 0;
+        bool ownLagKnown = false;
         var vehicleAudio = new Dictionary<TribesGhost, (int Fire, int Crash)>();
         var lastCueMs = new Dictionary<int, uint>();
         void AddSoundCue(uint ms, string wav, int kind, float x, float y, float z, double gain)
         {
             int sid = SoundFileId(wav);
-            if (sid < 0) return;
+            // At 0 ms a clip (TribesRecordingCut) catches up on what happened before it: nobody hears that.
+            if (sid < 0 || time == 0) return;
             // The same file fired again within 38 ms (inventory buy bursts, ricochet stacks) is one cue:
             // stacked copies only clip and use up the export's cue budget.
             if (lastCueMs.TryGetValue(sid, out uint lastMs) && ms >= lastMs && ms - lastMs < 38) return;
@@ -1000,7 +1002,13 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     {
                         if (own == null || own.Player != g || own.Closed) ownRuns.Add(own = new OwnRun { Ghost = g.Index, Player = g, Start = time });
                         int acked = anchors[^1].FirstMove - 1;
-                        if (acked >= 0 && acked < moveTimes.Count && time + 100.0 - moveTimes[acked] is >= 0 and < 2000) ownLag = time - (moveTimes[acked] + 32.0);
+                        if (acked >= 0 && acked < moveTimes.Count && time + 100.0 - moveTimes[acked] is >= 0 and < 2000)
+                        {
+                            ownLag = time - (moveTimes[acked] + 32.0);
+                            // Positions from before the first acknowledgement came as late as this one.
+                            if (!ownLagKnown) for (int i = 0; i < own.Path.Count; i++) own.Path[i] = own.Path[i] with { T = own.Path[i].T - ownLag };
+                            ownLagKnown = true;
+                        }
                         double at = time - ownLag;
                         if (own.Path.Count == 0 || at > own.Path[^1].T) own.Path.Add((at, opc.X, opc.Y, opc.Z, opc.VX, opc.VY, opc.VZ));
                         own.End = time; own.DeadVersion = g.Player.MoveVersion;
@@ -1037,7 +1045,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             }
                         }
                         string name = GhostPlayerName(g);
-                        if (!recentDeaths.TryGetValue(name, out uint prevD) || time - prevD >= 1000)
+                        if (time > 0 && (!recentDeaths.TryGetValue(name, out uint prevD) || time - prevD >= 1000)) // not in a clip's catch-up
                         {
                             recentDeaths[name] = time;
                             deathMarks.Add((marks.Count, name));

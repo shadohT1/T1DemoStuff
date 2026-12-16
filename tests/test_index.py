@@ -900,6 +900,33 @@ class IndexTest(unittest.TestCase):
         self.assertEqual([m["Name"] for m in result["Info"]["Missions"]], ["Map2"])
         self.assertEqual([m["Ms"] for m in result["Marks"] if m["Text"] == "Ada blasts nobody."], [500])
 
+    def test_clip_a_time_range(self):
+        # 2 to 4 s of a match that went on from 0.1 to 6 s. The player and the recorder's control came before the cut and
+        # aren't sent again, so the clip must bring them; the chat from before it must not come along.
+        def chat(text):
+            w = BitWriter()
+            w.u(0, 2); w.flag(True); w.flag(True); w.flag(False); w.u(1107 - 1024, 7)
+            w.u(2048, 12); w.u(2, 5); w.string(text)
+            w.flag(False); w.flag(False); w.flag(False)
+            return w.to_bytes()
+        first, control = (p for _, p in scene_and_wire_packets())
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((100, first), (1500, control), (1600, chat("too early")), (2500, chat("in time")), (6000, chat("too late"))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        project = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            source, clip = Path(folder) / "a.rec", Path(folder) / "b.rec"
+            source.write_bytes(recording)
+            subprocess.check_call(["dotnet", str(project / "bin/Release/net8.0/T1DemoStudio.dll"), "--clip", str(source), "2", "4", str(clip)])
+            result = run_index(clip.read_bytes())
+        self.assertIsNone(result["Warning"])
+        self.assertEqual([(m["Ms"], m["Text"]) for m in result["Marks"] if m["Kind"] == "Chat"], [(500, "Ada: in time")])
+        actor, = [a for a in result["Scene"]["Actors"] if a["Kind"] == "Player"]
+        self.assertEqual(actor["Name"], "Ada")
+        self.assertEqual(actor["Samples"][-1][1:4], [15, 30, 12])
+        self.assertEqual(result["Scene"]["Controls"][0][:6], [0, 0, 2, 15, 30, 12])
+
     def test_kill_prints(self):
         # A kill popup print goes in as its own packet before the first later record and reads back as a bottom print;
         # one after the last record is left out, and every original record is kept unchanged.

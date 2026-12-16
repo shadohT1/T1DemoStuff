@@ -190,7 +190,9 @@ function updateExportControls() {
   const srcSel = el('exportSource');
   srcSel.options[1].disabled = !hasVideo;
   if (!hasVideo && srcSel.value === 'video') srcSel.value = '3d';
-  const is3dExport = StudioBackend.isWeb || srcSel.value === '3d';
+  const toRec = el('format').value === 'rec';
+  const is3dExport = !toRec && (StudioBackend.isWeb || srcSel.value === '3d');
+  srcSel.disabled = toRec;
   el('exportRes').hidden = !is3dExport;
   el('exportFps').hidden = !is3dExport;
   el('export').disabled = !hasDemo || exporting;
@@ -1014,12 +1016,28 @@ async function renderSegmentsToVideo(segments, format, filename) {
   }
 }
 
+// Cut ranges out of the recordings themselves: one .rec per range.
+async function exportRecs(segments) {
+  exporting = true; updateExportControls(); say('Cutting the recording…');
+  try {
+    for (const { item, start, end } of segments) {
+      const bytes = await StudioBackend.clip(item.file, Math.round(start * 1000), Math.round(end * 1000));
+      download(new Blob([bytes], { type: 'application/octet-stream' }), `${item.file.name.replace(/\.rec$/i, '')}-${start.toFixed(2)}-${end.toFixed(2)}.rec`);
+      await new Promise(r => setTimeout(r, 300)); // one download at a time, so the browser keeps them all
+    }
+    say(segments.length === 1 ? 'Downloaded the clip as a recording.' : `Downloaded ${segments.length} recordings, one per clip.`);
+  } catch (e) { say(e.message, true); }
+  finally { exporting = false; updateExportControls(); }
+}
+
+el('format').addEventListener('change', updateExportControls);
 el('cancelExport').onclick = () => { exportAborted = true; say('Cancelling export…'); };
 
 el('export').onclick = async () => {
   const item = demo, format = el('format').value.toLowerCase(), a = el('from').valueAsNumber, b = el('to').valueAsNumber;
   if (!Number.isFinite(a + b) || a < 0 || b <= a || b > item.duration / 1000 + .001)
     return say('Select a valid time range inside the demo.', true);
+  if (format === 'rec') return exportRecs([{ item, start: a, end: b }]);
 
   if (StudioBackend.isWeb || el('exportSource').value === '3d') {
     const outName = item.file.name.replace(/\.rec$/i, '') + '-' + el('camMode').value + '-' + a.toFixed(2) + '-' + b.toFixed(2) + '.' + format;
@@ -1047,6 +1065,7 @@ el('exportReel').onclick = async () => {
     if (!item) return say('Open the original recording before exporting the cut list: ' + cut.name, true);
     segments.push({ item, start: cut.start, end: cut.end });
   }
+  if (format === 'rec') return exportRecs(segments);
   await renderSegmentsToVideo(segments, format, 't1-highlight-reel.' + format);
 };
 

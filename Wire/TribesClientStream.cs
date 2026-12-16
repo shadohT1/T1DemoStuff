@@ -274,7 +274,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             public struct EventSpan { public int Header, Body, End, Tag, Seq, SeqAt; public bool Ordered; }
             public struct GhostSpan { public int Start, End; public bool Create; public TribesGhost Ghost; }
-            public int EventsFlag, Control, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
+            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
             public bool GhostAlways;
             public readonly List<EventSpan> Events = new List<EventSpan>();
             public readonly List<GhostSpan> GhostList = new List<GhostSpan>();
@@ -392,6 +392,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     Trace?.Invoke($"CONTROL {ControlGhost} {g.Class}{f}");
                 }
             }
+            if (Layout != null) Layout.ControlObject = r.Position;
             if (GuiMode == InventoryGuiMode)
             {
                 while (r.Flag())
