@@ -529,6 +529,8 @@
     if (!st || st.prev.length !== n)
       st = holder._seqBlend = { seq: seqName, start: -1e9, last: -1e9, prev: new Float32Array(n), from: new Float32Array(n), out: new Float32Array(n) };
     const continuous = ms >= st.last && ms - st.last < 250;
+    // Within one sequence too: after a seek back, a blend started later would run at a negative f and fling the parts.
+    if (!continuous) st.start = -1e9;
     if (seqName !== st.seq) {
       st.start = continuous ? ms : -1e9;
       if (continuous) st.from.set(st.prev);
