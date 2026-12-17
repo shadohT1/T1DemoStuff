@@ -20,6 +20,22 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 #events { max-height: 50vh; }
 #library button, #events button { display: block; text-align: left; width: 100%; border: 0; border-bottom: 1px solid #374144; border-radius: 0; overflow-wrap: anywhere; padding: 8px; }
 #events small { display: block; color: #90d2bb; }
+/* The side panel in the game's own HUD colours: half-black shade, palette greens, chat text by message type. */
+#sidebar { --t1-edge: #008000; --t1-face: #00ff00; background: #000a; }
+#sidebar h2, #events small { color: var(--t1-face); }
+#sidebar p { color: #fff; }
+#sidebar :is(button, input, select) { background: #000; border-color: var(--t1-edge); color: #fff; border-radius: 0; }
+#sidebar button:is(:hover:enabled, .sel) { background: #003000; border-color: var(--t1-face); }
+#sidebar :focus-visible { outline-color: var(--t1-face); }
+#saveChat { width: 100%; margin-bottom: 8px; }
+#sidebar :is(#library, #events) { border: 1px solid var(--t1-edge); background: #000; scrollbar-color: var(--t1-edge) #000; }
+#sidebar :is(#library, #events):empty { border: 0; }
+#sidebar #events button { background: transparent; border-color: #002800; font-size: 14px; }
+#sidebar #events button:hover { background: #003000; }
+#events small { font: 12px Consolas, monospace; opacity: .75; }
+#sidebar #events .team { color: #00ff00; }
+#sidebar #events .global { color: #ffff00; }
+#sidebar #events .alert { color: #ff2020; }
 .title { justify-content: space-between; margin-bottom: 12px; gap: 12px; }
 .title h2 { font-size: 21px; overflow-wrap: anywhere; margin: 0; }
 .strip.compact { margin: 0; }

@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>T1 Demo Studio</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="studio.css?v=5">
+  <link rel="stylesheet" href="studio.css?v=6">
   <script defer src="backend.js?v=5"></script>
   <script defer src="heatmap2d.js?v=3"></script>
-  <script defer src="renderer3d.js?v=18"></script>
+  <script defer src="renderer3d.js?v=19"></script>
   <script defer src="audio.js?v=6"></script>
   <script defer src="webexport.js?v=4"></script>
-  <script defer src="studio.js?v=18"></script>
+  <script defer src="studio.js?v=19"></script>
 </head>
 <body>
   <header>
@@ -43,6 +43,7 @@
         <option>Mission</option>
         <option>Notice</option>
       </select>
+      <button id="saveChat" disabled title="Download the open recording's chat as a text file: time, team or global, name and message">Export chat (.txt)</button>
       <div id="events"></div>
     </aside>
     <section>

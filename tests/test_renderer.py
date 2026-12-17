@@ -55,6 +55,9 @@ const indoors = (batches, ...at) => {
 if (interiorFaces(sides).tris.filter(t => t[10]).length !== 4) fail('floors and walls');
 const rooms = [indoors(sides, 96, 103, 8), indoors(sides.filter((_, i) => i !== 1), 96, 103, 8), indoors(sides, 120, 103, 8), indoors(sides, 96, 103, 15.5)].join();
 if (rooms !== 'true,false,false,false') fail('indoors: ' + rooms);
+// Chat text without its arguments: a wave, a mod's own tag, one that ends at a space, one in brackets.
+const lines = ['Yes.~wyes', 'deployed~job:fin~job:am-wait~w', 'Hi ~wbye all', 'One~z[two words] three'].map(t => (g.ReplayRenderer3D.stripWaveTag || (x => x))(t)).join('|');
+if (lines !== 'Yes.|deployed|Hi all|One three') fail('chat arguments: ' + lines);
 console.log('ok');
 """
 

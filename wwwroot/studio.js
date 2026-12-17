@@ -56,6 +56,17 @@ function list() {
   events();
 }
 
+// Chat colours by message type, as the game's chat display picks its fonts: server white, errors red, team green.
+const CHAT_CLASS = ['server', 'alert', 'global', 'team', 'alert'];
+const isChat = mark => mark.kind === 'Chat';
+const chatScope = mark => mark.msgType === 3 ? 'Team' : 'Global';
+// Plain text opens anywhere and can be searched; the times are the viewer's, so a line leads back to its moment.
+function chatText(item) {
+  const missions = (item.info?.missions || []).map(m => m.name).join(', ');
+  return [item.file.name, [missions, 'length ' + clock(item.duration / 1000)].filter(Boolean).join(' · '), '',
+    ...item.marks.filter(isChat).map(m => `[${clock(m.ms / 1000).padStart(7)}] (${chatScope(m)}) ${ReplayRenderer3D.stripWaveTag(m.text)}`), ''].join('\r\n');
+}
+
 let shown = 120;
 function events() {
   const box = el('events'), search = el('search').value.trim().toLowerCase(), kind = el('kind').value;
@@ -65,12 +76,13 @@ function events() {
       if (kind !== 'All events' && kind !== 'Highlights' && kind !== mark.kind) continue;
       if (search && !(mark.text + ' ' + item.file.name).toLowerCase().includes(search)) continue;
       if (++total > shown) continue;
-      button(box, mark.text, () => {
+      button(box, ReplayRenderer3D.stripWaveTag(mark.text) || mark.text, () => {
         if (recorder && demo !== item) return say('Stop the capture before you change recordings.', true);
         select(item); const t = mark.ms / 1000;
         item.start = Math.max(0, t - 5); item.end = Math.min(item.duration / 1000, t + 3);
         el('from').value = item.start.toFixed(2); el('to').value = item.end.toFixed(2); seek(item.start);
-      }, clock(mark.ms / 1000) + ' · ' + mark.kind + ' · ' + item.file.name);
+      }, [clock(mark.ms / 1000), isChat(mark) ? chatScope(mark) + ' chat' : mark.kind, library.length > 1 && item.file.name].filter(Boolean).join(' · '))
+        .classList.add(CHAT_CLASS[mark.msgType] || 'server');
     }
   }
   if (total > shown) button(box, 'Show more (' + (total - shown) + ')', () => { shown += 120; events(); });
@@ -246,6 +258,7 @@ function select(item) {
   ].filter(Boolean).join(' · ');
   el('details').title = info.host ? 'Server: ' + info.host : '';
   el('statsPage').disabled = !info.statsHtml;
+  el('saveChat').disabled = !item.marks.some(isChat);
   el('cutMaps').hidden = (info.missions || []).length < 2;
   for (const id of ['time', 'play', 'back', 'forward', 'native', 'attach', 'capture', 'markIn', 'markOut', 'keep', 'camMode', 'focusPlayer', 'fov', 'resetCam']) el(id).disabled = false;
   el('time').max = item.duration / 1000; el('from').value = item.start; el('to').value = item.end;
@@ -822,6 +835,10 @@ el('cutMaps').onclick = async () => {
     say('Downloaded ' + maps.length + ' recordings, one per map.');
   } catch (e) { say(e.message, true); }
   finally { el('cutMaps').disabled = false; }
+};
+
+el('saveChat').onclick = () => {
+  download(new Blob([chatText(demo)], { type: 'text/plain;charset=utf-8' }), demo.file.name.replace(/\.rec$/i, '') + '-chat.txt');
 };
 
 function download(blob, name) {

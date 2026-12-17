@@ -263,7 +263,8 @@
   }
 
   function stripWaveTag(text) {
-    return (text || '').replace(/~w[A-Za-z0-9_.\-/]+/g, '').replace(/<[^>]+>/g, '').trim();
+    // As the game's chat display cuts them: an argument runs from its ~ up to the next space, or ~x[...] to the bracket.
+    return (text || '').replace(/~.\[[^\]]*(\]|$)|~[^ ]*( |$)/g, '').replace(/<[^>]+>/g, '').trim();
   }
 
   // The flag status sprites (1.11 .bmp and 1.40 .png) carry no transparency: pure black is the background.
@@ -3372,5 +3373,6 @@
 
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
+  ReplayRenderer3D.stripWaveTag = stripWaveTag;
   ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces };
 })(globalThis);
