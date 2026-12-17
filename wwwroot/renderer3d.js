@@ -115,7 +115,7 @@
       kind: actor.kind,
       weaponId,
       packId: a.length > 8 ? (a[8] | 0) : -1,
-      damage: a[9] || 0,
+      damage: actor.damage?.[sampleIndexAt(actor.damage, ms)]?.[1] || 0,
       x, y, z, yaw, pitch, vx, vy, vz,
       speed: hypot3(vx, vy, vz),
       dead: !!(flags & 1),

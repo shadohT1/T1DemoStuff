@@ -518,6 +518,28 @@ class IndexTest(unittest.TestCase):
         self.assertIsNone(result["Warning"])
         self.assertEqual(result["Scene"].get("Weather"), [[1000, 2000, 2, 0.5, 1, 2, -75], [2000, 3000, 2, 0.5, 4, 2, -75]])
 
+    def test_hit_leaves_the_path_alone(self):
+        # Damage between two moves is kept apart from the samples, where it would stand the player still until the next one.
+        hit = BitWriter()
+        hit.u(0, 2); hit.flag(False); hit.flag(False)  # no rates, events or control
+        hit.flag(True); hit.flag(False); hit.u(0, 3)
+        hit.flag(True); hit.u(2, 3); hit.flag(False)
+        for _ in range(6): hit.flag(False)  # base, shield, threads, fade, datablock, mount
+        hit.flag(True); hit.flag(False); hit.u(21, 6)  # alive, a third damaged
+        for _ in range(6): hit.flag(False)  # move, animation, recharge, pda, crouch, images
+        hit.flag(False)
+        first, second = (p for _, p in scene_and_wire_packets())
+        def player(*packets):
+            recording = bytearray(struct.pack("<II", 2048, 2049))
+            for ms, packet in packets: recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+            result = run_index(recording + struct.pack("<I", 0xffffffff))
+            self.assertIsNone(result["Warning"])
+            actor, = [a for a in result["Scene"]["Actors"] if a["Kind"] == "Player"]
+            return actor
+        whole, hurt = player((100, first), (2500, second)), player((100, first), (1500, hit.to_bytes()), (2500, second))
+        self.assertEqual(hurt["Samples"], whole["Samples"])
+        self.assertEqual((whole["Damage"], hurt["Damage"]), ([], [[1500, 0.33]]))
+
     def test_turret_samples(self):
         # A turret seen open at 1 s, with shots before it that don't count; it shoots at 2 s, starts to close at 3 s, is back
         # at 0 at 4 s and opens again at 5 s.

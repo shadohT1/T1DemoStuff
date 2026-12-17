@@ -9,7 +9,8 @@ record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, 
     // A turret's aim on each change: ms, rotation 0-1 of a turn, elevation 0-1, state (0 closed, 1 closing, 2 opening,
     // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired.
     List<double[]> Turret = null);
-record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples);
+record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples,
+    List<double[]> Damage = null); // a player's: ms, then 0 (whole) to 1 (dead), on each change
 record SceneTerrain(string Ted, float OriginX, float OriginY, float VisibleDistance, float HazeDistance);
 record SceneSun(float Azimuth, float Incidence, float[] Intensity, float[] Ambient);
 // One per mission of a recording that changes map: the scene's terrain, palette, volumes and sky from StartMs on.
@@ -85,7 +86,6 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public int LastFlags = -1;
         public int LastWeapon = -2;
         public int LastPack = -2;
-        public double LastDamage;
         public int LastVersion = -1;
         public bool HasSample;
         public bool Carrying;
@@ -711,7 +711,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             string shape = stream.ShapeOf(g) ?? "larmor.dts";
             if (!activeActors.TryGetValue(g, out var tr))
             {
-                var actor = new SceneActor(g.Index, "Player", g.Class, shape, skin, cid, team, name, new List<double[]>());
+                var actor = new SceneActor(g.Index, "Player", g.Class, shape, skin, cid, team, name, new List<double[]>(), new List<double[]>());
                 tr = new ActorTrack { Actor = actor };
                 activeActors[g] = tr;
                 actors.Add(actor);
@@ -729,7 +729,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     cid >= 0 ? cid : tr.Actor.ClientId,
                     team >= 0 ? team : tr.Actor.Team,
                     !name.StartsWith("Player ") ? name : tr.Actor.Name,
-                    new List<double[]>());
+                    new List<double[]>(), new List<double[]>());
                 tr = new ActorTrack { Actor = actor };
                 activeActors[g] = tr;
                 actors.Add(actor);
@@ -750,8 +750,10 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 tr.Carrying = !tr.Carrying;
                 if (!tr.Actor.Name.StartsWith("Player ")) info.OnCarry(time, tr.Actor.Name, tr.Carrying);
             }
+            // Apart from the samples: one added by a hit would stand the player still between two moves.
             double damage = R2(g.Player.Damage);
-            bool changed = !tr.HasSample || flags != tr.LastFlags || damage != tr.LastDamage || weapon != tr.LastWeapon || pack != tr.LastPack ||
+            if ((tr.Actor.Damage.Count == 0 ? 0 : tr.Actor.Damage[^1][1]) != damage) tr.Actor.Damage.Add(new[] { time, damage });
+            bool changed = !tr.HasSample || flags != tr.LastFlags || weapon != tr.LastWeapon || pack != tr.LastPack ||
                 Math.Abs(x - tr.LastX) + Math.Abs(y - tr.LastY) + Math.Abs(z - tr.LastZ) > 0.05f ||
                 Math.Abs(yaw - tr.LastYaw) > 0.015f || Math.Abs(pitch - tr.LastPitch) > 0.015f;
             if (g.Player.MoveVersion != tr.MoveVersion)
@@ -772,7 +774,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             R2(Hermite(tr.LastX, x, tr.MoveVX, g.Player.VX, gap / 1000, u)),
                             R2(Hermite(tr.LastY, y, tr.MoveVY, g.Player.VY, gap / 1000, u)),
                             R2(Hermite(tr.LastZ, z, tr.MoveVZ, g.Player.VZ, gap / 1000, u)),
-                            R3(tr.LastYaw + turn * u), R3(tr.LastPitch + (pitch - tr.LastPitch) * u), tr.LastFlags, tr.LastWeapon, tr.LastPack, tr.LastDamage });
+                            R3(tr.LastYaw + turn * u), R3(tr.LastPitch + (pitch - tr.LastPitch) * u), tr.LastFlags, tr.LastWeapon, tr.LastPack });
                     }
                 }
                 tr.MoveVersion = g.Player.MoveVersion; tr.MoveMs = time;
@@ -781,9 +783,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             if (changed)
             {
                 var (sy, sp) = view ?? (yaw, pitch);
-                tr.Actor.Samples.Add(new[] { (double)time, R2(x), R2(y), R2(z), R3(sy), R3(sp), (double)flags, (double)weapon, (double)pack, damage });
+                tr.Actor.Samples.Add(new[] { (double)time, R2(x), R2(y), R2(z), R3(sy), R3(sp), (double)flags, (double)weapon, (double)pack });
                 tr.LastX = x; tr.LastY = y; tr.LastZ = z; tr.LastYaw = yaw; tr.LastPitch = pitch;
-                tr.LastFlags = flags; tr.LastWeapon = weapon; tr.LastPack = pack; tr.LastDamage = damage; tr.LastMs = time; tr.HasSample = true;
+                tr.LastFlags = flags; tr.LastWeapon = weapon; tr.LastPack = pack; tr.LastMs = time; tr.HasSample = true;
             }
         }
 

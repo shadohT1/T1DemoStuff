@@ -64,6 +64,7 @@ const field = { _interiors: new Map(), _terrainGpu: { cells: [[0, 0]], ground: t
   _armorMesh: () => null, sightBlocked: R.sightBlocked };
 const man = (clientId, team, x, y, damage = 0) => ({ ghost: clientId, clientId, team, x, y, z: 0, yaw: 0, name: 'p' + clientId, shape: 'larmor.dts', damage });
 const men = [man(2048, 0, 4, 20), man(2049, 1, 60, 20, 0.4), man(2050, 1, 40, 12), man(2051, 0, 60, 60), man(2084, 0, 50, 30)];
+if (g.ReplayRenderer3D.debug.samplePlayer({ samples: [[0, 1, 2, 3, 0, 0, 0, 0, 0], [900, 1, 2, 3, 0, 0, 0, 0, 0]], damage: [[300, 0.4], [600, 0.7]] }, 500).damage !== 0.4) fail('damage at a time');
 const demoOf = sensed => ({ info: {}, scene: { statics: [], teamNames: ['a', 'b'], sensed } });
 const look1 = (over, sensed = [[0, 1 | 2 | 8, 16, 0, 0]], ms = 10) => {
   const cam = { pos: [4, 20, 1.8], firstPerson: true, isRecorderPov: true, hideGhost: 2048, vehicleGhost: -1, focus: men[0], ...over };
