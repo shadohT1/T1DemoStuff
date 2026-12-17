@@ -601,6 +601,7 @@ sealed class TribesGameFiles
 
         // Map material index -> texture logical path
         var matPaths = new Dictionary<int, string>();
+        var surfaceTypes = SurfaceTypes(plan.Materials);
         if (plan.Materials != null)
         {
             foreach (var slot in plan.Materials.Slots)
@@ -675,10 +676,11 @@ sealed class TribesGameFiles
                     var mat = block.MaterialAt(x, y);
                     if (mat.EmptyLevel != 0) continue;
                     string tex = matPaths.TryGetValue(mat.Index, out var tp) ? tp : "";
-                    if (!batches.TryGetValue(tex, out var batch))
+                    string batchKey = $"0,{surfaceTypes.GetValueOrDefault(mat.Index)}|{tex}";
+                    if (!batches.TryGetValue(batchKey, out var batch))
                     {
                         batch = (new List<float>(4096), new List<uint>(2048), 0);
-                        batches[tex] = batch;
+                        batches[batchKey] = batch;
                     }
                     int orient = mat.Orientation;
                     var uvLL = TribesTerrainSurface.TextureCoordinate(orient, 0);
@@ -767,6 +769,7 @@ sealed class TribesGameFiles
             foreach (var slot in plan.Materials.Slots)
                 matInfo[slot.MaterialIndex] = DescribeMaterial(slot, disPath);
         }
+        var surfaceTypes = SurfaceTypes(plan.Materials);
 
         var batches = new Dictionary<string, (List<float> Verts, List<uint> Indices, byte Flags)>(StringComparer.OrdinalIgnoreCase);
         foreach (var surf in plan.RenderMesh.Surfaces)
@@ -774,7 +777,7 @@ sealed class TribesGameFiles
             if (!surf.IsRenderable || surf.Indices.Count < 3) continue;
             var (tex, flags, skip) = matInfo.TryGetValue(surf.MaterialIndex, out var mi) ? mi : ("", (byte)0, false);
             if (skip) continue;
-            string batchKey = $"{flags}|{tex}";
+            string batchKey = $"{flags},{surfaceTypes.GetValueOrDefault(surf.MaterialIndex)}|{tex}";
             if (!batches.TryGetValue(batchKey, out var batch))
             {
                 batch = (new List<float>(1024), new List<uint>(512), flags);
@@ -1453,6 +1456,11 @@ sealed class TribesGameFiles
         return ("", 0, false);
     }
 
+    // A material's surface type (ts_material.h: 1 concrete, 3 metal, 8 snow, ...): it picks the footstep sound.
+    static Dictionary<int, byte> SurfaceTypes(TribesInteriorMaterialBinding materials) =>
+        materials?.Slots.ToDictionary(s => s.MaterialIndex, s => (byte)Math.Clamp(s.Material?.Type ?? 0, 0, 14)) ?? new();
+
+    // A batch is keyed "flags|texture" or "flags,surfaceType|texture".
     static void WriteBatches(BinaryWriter bw, Dictionary<string, (List<float> Verts, List<uint> Indices, byte Flags)> batches)
     {
         bw.Write((uint)batches.Count);
@@ -1460,12 +1468,14 @@ sealed class TribesGameFiles
         {
             string tex = kv.Key;
             int sep = tex.IndexOf('|');
-            if (sep >= 0 && sep <= 3) tex = tex[(sep + 1)..];
+            int comma = tex.IndexOf(',');
+            byte type = comma >= 0 && comma < sep && byte.TryParse(tex[(comma + 1)..sep], out var t) ? t : (byte)0;
+            if (sep >= 0 && sep <= 6) tex = tex[(sep + 1)..];
             byte[] nameBytes = Encoding.UTF8.GetBytes(tex);
             bw.Write((ushort)nameBytes.Length);
             bw.Write(nameBytes);
             bw.Write(kv.Value.Flags);
-            bw.Write((byte)0);
+            bw.Write(type);
             uint vCount = (uint)(kv.Value.Verts.Count / 9);
             uint iCount = (uint)kv.Value.Indices.Count;
             bw.Write(vCount);

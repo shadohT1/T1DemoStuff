@@ -11,6 +11,8 @@ const glCanvas = el('viewport3d'), hudCanvas = el('overlay3d');
 const renderer3d = new ReplayRenderer3D(glCanvas, hudCanvas);
 const audio = new ReplayAudioEngine(key);
 audio.sequenceName = (shape, index) => renderer3d.shapeSequenceName(shape, index);
+audio.surfaceAt = (scene, ms, x, y, z) => renderer3d.surfaceAt(scene, ms, x, y, z);
+audio.indoors = (scene, ms, x, y, z) => renderer3d.indoors(scene, ms, x, y, z);
 
 function say(message, error = false) {
   el('status').textContent = message;

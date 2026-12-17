@@ -416,16 +416,68 @@
     for (let i = 0; i < count; i++) {
       const nameLen = dv.getUint16(p, true); p += 2;
       const texName = td.decode(new Uint8Array(buf, p, nameLen)); p += nameLen;
-      const flags = dv.getUint8(p); p += 2; // flags + reserved
+      const flags = dv.getUint8(p), surface = dv.getUint8(p + 1); p += 2;
       const vCount = dv.getUint32(p, true); p += 4;
       const iCount = dv.getUint32(p, true); p += 4;
       const vBytes = vCount * 9 * 4;
       const verts = new Float32Array(buf.slice(p, p + vBytes)); p += vBytes;
       const iBytes = iCount * 4;
       const indices = new Uint32Array(buf.slice(p, p + iBytes)); p += iBytes;
-      batches.push({ texName, flags, vCount, iCount, verts, indices });
+      batches.push({ texName, flags, surface, vCount, iCount, verts, indices });
     }
     return { batches, nextOffset: p };
+  }
+
+  // Surface type of every terrain square, from its batch (each square is four vertices, the low corner first).
+  function terrainGround(batches) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, step = 0;
+    for (const { verts: v } of batches) for (let i = 0; i < v.length; i += 36) {
+      step = step || v[i + 9] - v[i];
+      minX = Math.min(minX, v[i]); maxX = Math.max(maxX, v[i]); minY = Math.min(minY, v[i + 1]); maxY = Math.max(maxY, v[i + 1]);
+    }
+    if (!(step > 0)) return null;
+    const nx = Math.round((maxX - minX) / step) + 1, ny = Math.round((maxY - minY) / step) + 1;
+    const types = new Uint8Array(nx * ny);
+    for (const { verts: v, surface } of batches) if (surface) for (let i = 0; i < v.length; i += 36)
+      types[Math.round((v[i + 1] - minY) / step) * nx + Math.round((v[i] - minX) / step)] = surface;
+    return { minX, minY, step, nx, ny, types };
+  }
+
+  // A building's faces: [x0, y0, z0, x1, y1, z1, x2, y2, z2, surface type, is a floor (not a wall)], and their box.
+  function interiorFaces(batches) {
+    const tris = [], min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const { verts: v, indices, surface } of batches) for (let i = 0; i + 2 < indices.length; i += 3) {
+      const t = [];
+      for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) {
+        const c = v[indices[i + k] * 9 + a];
+        t.push(c); min[a] = Math.min(min[a], c); max[a] = Math.max(max[a], c);
+      }
+      t.push(surface, Math.abs(v[indices[i] * 9 + 5]) > 0.3);
+      tris.push(t);
+    }
+    return { tris, min, max };
+  }
+
+  // Where the line through p along an axis (0 x, 1 y, 2 z) meets a face, as a coordinate on that axis; NaN if it misses.
+  function faceOnAxis(t, axis, p) {
+    const i = (axis + 1) % 3, j = (axis + 2) % 3;
+    const d = (t[3 + j] - t[6 + j]) * (t[i] - t[6 + i]) + (t[6 + i] - t[3 + i]) * (t[j] - t[6 + j]);
+    if (!d) return NaN;
+    const u = ((t[3 + j] - t[6 + j]) * (p[i] - t[6 + i]) + (t[6 + i] - t[3 + i]) * (p[j] - t[6 + j])) / d;
+    const w = ((t[6 + j] - t[j]) * (p[i] - t[6 + i]) + (t[i] - t[6 + i]) * (p[j] - t[6 + j])) / d;
+    return u < 0 || w < 0 || u + w > 1 ? NaN : u * t[axis] + w * t[3 + axis] + (1 - u - w) * t[6 + axis];
+  }
+
+  // Walls, floor and ceiling all around p.
+  function enclosed(tris, p) {
+    let open = 63;
+    for (const t of tris) for (let axis = 0; axis < 3; axis++) {
+      if (!(open >> (2 * axis) & 3)) continue;
+      const at = faceOnAxis(t, axis, p);
+      if (at > p[axis]) open &= ~(1 << (2 * axis)); else if (at < p[axis]) open &= ~(2 << (2 * axis));
+      if (!open) return true;
+    }
+    return false;
   }
 
   // Optional "ANM1" block after a shape's batches (see TribesGameFiles.TryBuildAnimatedShapeBinary):
@@ -1433,7 +1485,7 @@
                     if (stepX > 64 && stepY > 64) tile = { baseX: xs[0], baseY: ys[0], stepX, stepY };
                   }
                 }
-                this._terrainGpu = { cells: parsed.cells, batches: uploaded, tile };
+                this._terrainGpu = { cells: parsed.cells, batches: uploaded, tile, ground: terrainGround(parsed.batches) };
                 this.assetStats.terrain = true;
                 // Each terrain square maps one whole tile: REPEAT would filter the opposite edge into every border (grid seams).
                 for (const b of uploaded) this._queueTexture(b.texName, '', apiKey, token, onUpdate, true);
@@ -1495,7 +1547,7 @@
             const { batches } = parseBatches(buf);
             if (token !== this._loadToken) return;
             const uploaded = this._uploadBatches(batches);
-            this._interiors.set(dis.toLowerCase(), { batches: uploaded });
+            this._interiors.set(dis.toLowerCase(), { batches: uploaded, faces: interiorFaces(batches) });
             this.assetStats.interiors = [...this._interiors.values()].filter(Boolean).length;
             for (const b of uploaded) this._queueTexture(b.texName, '', apiKey, token, onUpdate);
             if (onUpdate) onUpdate();
@@ -1720,7 +1772,7 @@
         const dist = focusVeh ? Math.max(8, this.chaseDistance * 1.35) : this.chaseDistance;
         const anchor = [tgt.x, tgt.y, tgt.z + (focusVeh ? 2.1 : tgt.dead ? 0.9 : 2.0)];
         const pos = sub(anchor, mul(b.forward, dist));
-        cam = { pos, yaw, pitch, hideGhost: -1, vehicleGhost: focusVeh ? focusVeh.ghost : -1, firstPerson: false, label: '3rd Person · ' + tgt.name, focus: tgt };
+        cam = { pos, ear: anchor, yaw, pitch, hideGhost: -1, vehicleGhost: focusVeh ? focusVeh.ghost : -1, firstPerson: false, label: '3rd Person · ' + tgt.name, focus: tgt };
       } else if (mode === 'first' && (focusVeh || focus)) {
         const tgt = focusVeh || focus;
         if (focusVeh) {
@@ -2073,6 +2125,42 @@
       const k = (shape || '').toLowerCase();
       const m = this._shapes.get(k) || this._shapes.get(k + '.dts');
       return m?.anim?.seqNames[index] ?? null;
+    }
+
+    // Buildings whose box holds (x, y, z): each one's faces and the point in its own coordinates.
+    _buildingsAt(scene, ms, x, y, z) {
+      const out = [];
+      for (const s of scene.statics || []) {
+        if (s.kind !== 'Interior' || ms < s.startMs || ms > s.endMs) continue;
+        const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
+        if (!faces) continue;
+        const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), dx = x - s.x, dy = y - s.y, dz = z - s.z;
+        const p = [0, 3, 6].map(i => m[i] * dx + m[i + 1] * dy + m[i + 2] * dz);
+        if (p.every((c, i) => c > faces.min[i] - 1 && c < faces.max[i] + 1)) out.push({ tris: faces.tris, p });
+      }
+      return out;
+    }
+
+    // Deep inside a building, where the game nearly mutes rain and snow (InteriorShape::getWeatherDistance).
+    // ponytail: the game asks the building's BSP leaf whether it can see out; here the six straight lines out do.
+    indoors(scene, ms, x, y, z) {
+      return this._buildingsAt(scene, ms, x, y, z).some(b => enclosed(b.tris, b.p));
+    }
+
+    // Surface type (ts_material.h) of the floor or ground right under a foot at (x, y, z); 0 (soft) when unknown.
+    surfaceAt(scene, ms, x, y, z) {
+      let best = 0.6, type = -1; // a floor up to 0.6 m off the foot: positions are rounded and interpolated
+      for (const { tris, p } of this._buildingsAt(scene, ms, x, y, z)) for (const t of tris) {
+        const off = t[10] ? Math.abs(p[2] - faceOnAxis(t, 2, p)) : NaN;
+        if (off < best) { best = off; type = t[9]; }
+      }
+      if (type >= 0) return type;
+      const g = this._terrainGpu?.ground;
+      if (!g) return 0;
+      const [ox, oy] = this._terrainGpu.cells[0], tile = this._terrainGpu.tile;
+      let gx = Math.floor((x - ox - g.minX) / g.step), gy = Math.floor((y - oy - g.minY) / g.step);
+      if (tile) { gx = ((gx % g.nx) + g.nx) % g.nx; gy = ((gy % g.ny) + g.ny) % g.ny; }
+      return gx >= 0 && gy >= 0 && gx < g.nx && gy < g.ny ? g.types[gy * g.nx + gx] : 0;
     }
 
     _armorMesh(shape) {
@@ -3284,5 +3372,5 @@
 
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
-  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition };
+  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces };
 })(globalThis);

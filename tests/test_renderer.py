@@ -9,7 +9,7 @@ RENDERER_JS = Path(__file__).resolve().parent.parent / "wwwroot" / "renderer3d.j
 SCRIPT = r"""
 const fs = require('fs'), vm = require('vm');
 const g = {};
-vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), { window: g, globalThis: g, Math, Map, Set, Number, Float32Array, Float64Array });
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), { window: g, globalThis: g, Math, Map, Set, Number, Float32Array, Float64Array, Uint8Array });
 const { blendTransition } = g.ReplayRenderer3D.debug;
 const fail = m => { console.error(m); process.exit(1); };
 const pose = x => { const p = new Float32Array(12); p[0] = p[5] = p[10] = 1; p[3] = x; return p; };
@@ -23,12 +23,44 @@ if (Math.abs(half - 1.5) > 1e-3) fail('halfway through the blend: ' + half);
 // Seek back while still in root: the plain pose, not one extrapolated from a blend that starts later.
 const back = blendTransition(actor, 'root', pose(2), 5000)[3];
 if (back !== 2) fail('pose after a seek back: ' + back);
+// The surface under a foot: a building's floor (turned a quarter, 5 m up) where there is one, else the terrain square.
+const world = {
+  _buildingsAt: g.ReplayRenderer3D.prototype._buildingsAt,
+  _interiors: new Map([['hall.dis', { faces: { tris: [[0, 0, 0, 10, 0, 0, 0, 4, 0, 3, true]], min: [0, 0, 0], max: [10, 4, 0] } }]]),
+  _terrainGpu: { cells: [[100, 100]], tile: { stepX: 16, stepY: 16 }, ground: { minX: 0, minY: 0, step: 8, nx: 2, ny: 2, types: [0, 8, 0, 1] } }
+};
+const hall = { statics: [{ kind: 'Interior', shape: 'Hall.dis', x: 100, y: 100, z: 5, rotZ: Math.PI / 2, startMs: 0, endMs: 9000 }] };
+const under = (ms, x, y, z) => g.ReplayRenderer3D.prototype.surfaceAt.call(world, hall, ms, x, y, z);
+const { terrainGround, interiorFaces } = g.ReplayRenderer3D.debug;
+const spots = [under(10, 99, 102, 5), under(10, 101, 98, 5), under(10, 99, 102, 0), under(9999, 99, 102, 5), under(10, 109, 101, 0), under(10, 109, 109, 0)].join();
+const spin = [under(10, 101, 102, 5), under(10, 99, 102, 5)].sort().join();
+if (spin !== '0,3') fail('floor on one side of the turned building: ' + spin);
+if (under(10, 109, 101, 0) !== 8 || under(10, 109 + 16, 101 - 16, 0) !== 8) fail('terrain squares repeat: ' + spots);
+if (under(10, 99, 102, 0) === 3 || under(9999, 99, 102, 5) === 3) fail('floor far above, or gone: ' + spots);
+const square = (x, y) => [[x, y], [x + 8, y], [x + 8, y + 8], [x, y + 8]].flatMap(([a, b]) => [a, b, 0, 0, 0, 1, 0, 0, 0]);
+const quad = (x, y, surface) => ({ surface, verts: new Float32Array(square(x, y)), indices: [0, 1, 2, 0, 2, 3] });
+const ground = terrainGround([quad(8, 0, 8), quad(0, 8, 0), quad(0, 0, 0), quad(8, 8, 1)]);
+if ([ground.nx, ground.ny, ground.step, ...ground.types].join() !== '2,2,8,0,8,0,1') fail('terrain types: ' + JSON.stringify(ground));
+// Indoors: a closed 10 m room is, the same room without its east wall is not, nor is the ground outside or its roof.
+const side = (axis, at) => {
+  const corners = [[0, 0], [10, 0], [10, 10], [0, 10]].map(([a, b]) => { const p = [0, 0, 0]; p[axis] = at; p[(axis + 1) % 3] = a; p[(axis + 2) % 3] = b; return p; });
+  const normal = [0, 0, 0]; normal[axis] = 1;
+  return { surface: 3, verts: new Float32Array(corners.flatMap(p => [...p, ...normal, 0, 0, 0])), indices: [0, 1, 2, 0, 2, 3] };
+};
+const sides = [0, 1, 2].flatMap(axis => [side(axis, 0), side(axis, 10)]);
+const indoors = (batches, ...at) => {
+  world._interiors.set('hall.dis', { faces: interiorFaces(batches) });
+  return g.ReplayRenderer3D.prototype.indoors.call(world, hall, 10, ...at);
+};
+if (interiorFaces(sides).tris.filter(t => t[10]).length !== 4) fail('floors and walls');
+const rooms = [indoors(sides, 96, 103, 8), indoors(sides.filter((_, i) => i !== 1), 96, 103, 8), indoors(sides, 120, 103, 8), indoors(sides, 96, 103, 15.5)].join();
+if (rooms !== 'true,false,false,false') fail('indoors: ' + rooms);
 console.log('ok');
 """
 
 
 class RendererSampling(unittest.TestCase):
-    def test_blend_survives_seek_back(self):
+    def test_blend_after_seek_and_surface_underfoot(self):
         r = subprocess.run(["node", "-e", SCRIPT, str(RENDERER_JS)], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertIn("ok", r.stdout)

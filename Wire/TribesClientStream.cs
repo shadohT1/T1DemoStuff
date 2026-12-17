@@ -28,6 +28,11 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         // Turret: fire count, state, fire-sound flag. Moveable (door, elevator): state, blocked.
         public int FireCount = -1, MachineState = -1, CrashCount;
         public bool FireSound, Blocked;
+        // Turret: where it points (0 to 1 of its turn), and whether its last update moved it.
+        public float TurretRot, TurretElev;
+        public bool Turning;
+        public int TurretUpdates;
+        public int Precipitation;  // Snowfall: 1 snow, 2 rain
 
         public TribesPlayerState Player;
         public TribesProjectileState Projectile;
@@ -152,7 +157,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public bool CanCrouch;
         public int Explosion = -1;   // ShapeBase explosion, used when the player is blown up
         public int JetSound = -1;    // jetpack thrust loop sound block
-        public int FootSoundL = -1, FootSoundR = -1; // default ground footstep sound blocks
+        public readonly int[] FootSoundsL = new int[15], FootSoundsR = new int[15]; // footstep sound blocks by surface type
         public readonly int[] AnimSounds = new int[51];   // animData sound block per animation (-1 none); die anims carry the death cry
 
         public static float Recover(float unit, int bits, float scale = 1f)
