@@ -518,6 +518,40 @@ class IndexTest(unittest.TestCase):
         self.assertIsNone(result["Warning"])
         self.assertEqual(result["Scene"].get("Weather"), [[1000, 2000, 2, 0.5, 1, 2, -75], [2000, 3000, 2, 0.5, 4, 2, -75]])
 
+    def test_turret_samples(self):
+        # A turret seen open at 1 s, with shots before it that don't count; it shoots at 2 s, starts to close at 3 s, is back
+        # at 0 at 4 s and opens again at 5 s.
+        def turret(new=False, rot=None, elev=None, fire=None, state=None):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(False)  # no rates, events or control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(514, 10)
+            w.flag(False)
+            for _ in range(4): w.flag(False)  # base, shield, threads, fade
+            w.flag(new)
+            if new:
+                for v in (10, 20, 5, 0, 0, 1): w.f32(v)
+            for _ in range(3): w.flag(False)  # damage, target, datablock
+            for value, bits in ((rot, 8), (elev, 8), (fire, 2), (state, 4)):
+                w.flag(value is not None)
+                if value is not None: w.u(value, bits)
+            w.flag(False)  # sustained fire
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, turret(True, 51, 102, 3, 3)), (2000, turret(fire=0)), (2500, turret()), (3000, turret(state=1)),
+                           (4000, turret(rot=0)), (4500, turret(state=0)), (5000, turret(state=2))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        fixture, = result["Scene"]["Statics"]
+        ago = -1000000
+        self.assertEqual(fixture.get("Turret"), [
+            [1000, 0.2, 0.4, 3, ago, ago], [2000, 0.2, 0.4, 3, ago, 2000], [3000, 0.2, 0.4, 1, ago, 2000],
+            [4000, 0, 0.4, 1, 4000, 2000], [4500, 0, 0.4, 0, 4000, 2000], [5000, 0, 0.4, 2, 5000, 2000]])
+
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)

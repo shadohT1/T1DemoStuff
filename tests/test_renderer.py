@@ -92,6 +92,26 @@ const later = rain(5010, 1);
 let fell = 0;
 for (let i = 0; i < 540; i += 54) if (Math.abs(later[i + 2] - full[i + 2] + 1.5) < 1e-3) fell++;
 if (!fell) fail('rain does not fall 1.5 m in 10 ms');
+// Turret threads: opens over power with a level barrel, glides to its aim, plays a shot and holds its end, stays open
+// while it turns back to 0, then closes. Without a power sequence it only aims.
+const { turretThreads, turretPose } = g.ReplayRenderer3D.debug;
+const thread = (duration, moved = new Map()) => ({ duration, moved, frames: 2, drawn: new Uint8Array([1, 1]) });
+const gun = { level: 0.4, threads: new Map([['power', thread(1)], ['fire', thread(2)], ['turn', thread(0.1)], ['elevate', thread(0.3)]]) };
+const aims = [[1000, 0.95, 0.4, 2, 1000, -1e6], [2000, 0.05, 0.6, 3, 1000, -1e6], [3000, 0.05, 0.6, 3, 1000, 3000],
+  [6000, 0.05, 0.6, 1, 1000, 3000], [7000, 0, 0.6, 1, 7000, 3000]];
+const stands = (t, turret = gun) => Object.entries(turretThreads(turret, aims, t)).map(([k, v]) => k + ' ' + (Math.round(v * 1000) % 1000 === 0 && k === 'turn' ? 0 : +v.toFixed(3))).join(', ');
+for (const [t, want] of [[1500, 'power 0.5, turn 0.95, elevate 0.4'], [1875, 'power 0.875, turn 0, elevate 0.4'], [2500, 'fire 1, turn 0.05, elevate 0.6'],
+  [4000, 'fire 0.5, turn 0.05, elevate 0.6'], [5500, 'fire 1, turn 0.05, elevate 0.6'], [6500, 'power 1, turn 0.05, elevate 0.4'],
+  [7250, 'power 0.75, turn 0, elevate 0.4'], [9000, 'power 0, turn 0, elevate 0.4'], [1500, 'power 0.5, turn 0.95, elevate 0.4']])
+  if (stands(t) !== want) fail('turret at ' + t + ': ' + stands(t));
+const bare = { level: 0.4, threads: new Map([['deploy', thread(1)], ['turn', thread(0.1)]]) };
+if (stands(4000, bare) !== 'deploy 1, turn 0.05, elevate 0.6') fail('deployed turret: ' + stands(4000, bare));
+// The pose: a thread of higher priority keeps its node, and a child follows its parent.
+const at = x => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0], keys = (a, b) => new Float32Array([...at(a), ...at(b)]);
+const rig = { parts: 1, rest: new Float32Array(12), scratch: new Float32Array(12), turret: { level: 0, local: new Float32Array(12),
+  nodes: [{ parent: -1, rest: at(100) }, { parent: 0, rest: at(0) }], worlds: [new Float32Array(12), new Float32Array(12)], slots: [{ node: 1, at: [1, 0, 0] }],
+  threads: new Map([['deploy', thread(1, new Map([[0, keys(0, 8)]]))], ['turn', thread(1, new Map([[0, keys(50, 50)], [1, keys(0, 20)]]))]]) } };
+if (Math.abs(turretPose(rig, aims, 4000)[3] - 10) > 1e-4) fail('turret pose: ' + turretPose(rig, aims, 4000)[3]);
 // Chat text without its arguments: a wave, a mod's own tag, one that ends at a space, one in brackets.
 const lines = ['Yes.~wyes', 'deployed~job:fin~job:am-wait~w', 'Hi ~wbye all', 'One~z[two words] three'].map(t => (g.ReplayRenderer3D.stripWaveTag || (x => x))(t)).join('|');
 if (lines !== 'Yes.|deployed|Hi all|One three') fail('chat arguments: ' + lines);

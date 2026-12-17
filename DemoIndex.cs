@@ -5,7 +5,10 @@ using System.Text.RegularExpressions;
 record Mark(uint Ms, string Kind, string Text, int MsgType = -1, int Team = -1, bool Pov = false, string[] Who = null);
 record Point(uint Ms, float X, float Y, float Z, int Ghost);
 record ScenePlayer(int Id, string Name, int Team, string Skin);
-record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs);
+record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs,
+    // A turret's aim on each change: ms, rotation 0-1 of a turn, elevation 0-1, state (0 closed, 1 closing, 2 opening,
+    // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired.
+    List<double[]> Turret = null);
 record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples);
 record SceneTerrain(string Ted, float OriginX, float OriginY, float VisibleDistance, float HazeDistance);
 record SceneSun(float Azimuth, float Incidence, float[] Intensity, float[] Ambient);
@@ -143,6 +146,35 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public bool SpawnChecked;
     }
 
+    sealed class TurretTrack
+    {
+        public TribesGhost Ghost;
+        public int FireCount;
+        public readonly List<double[]> Samples = new();
+
+        public void Add(TribesGhost g, uint ms)
+        {
+            // Back in view (another ghost): what happened meanwhile wasn't sent, so it neither fires nor moves now. A
+            // turret that is just opening does open, as the game plays it.
+            const double long_ago = -1e6;
+            bool first = Ghost != g;
+            double[] last = first ? null : Samples[^1];
+            double since = last?[4] ?? long_ago, shot = last?[5] ?? long_ago;
+            int state = g.MachineState;
+            if (first) { if (state == 2) since = ms; }
+            else
+            {
+                int was = (int)last[3];
+                bool closes = state is 0 or 1 && g.TurretRot == 0, closed = was is 0 or 1 && last[1] == 0;
+                if ((state == 2 && was != 2) || (closes && !closed)) since = ms;
+                if (g.FireCount != FireCount) shot = ms;
+            }
+            Ghost = g; FireCount = g.FireCount;
+            var now = new[] { ms, Math.Round(g.TurretRot, 4), Math.Round(g.TurretElev, 4), state, since, shot };
+            if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) Samples.Add(now);
+        }
+    }
+
     sealed class ShapeAudioTrack
     {
         public int MachineState, FireCount, TurretUpdates;
@@ -168,6 +200,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var activeActors = new Dictionary<TribesGhost, ActorTrack>();
         var activeStatics = new Dictionary<TribesGhost, SceneStatic>();
         var persistedStatics = new Dictionary<(string Kind, string Shape, int X2, int Y2, int Z2), SceneStatic>();
+        var turrets = new Dictionary<(string Kind, string Shape, int X2, int Y2, int Z2), TurretTrack>();
         var allStatics = new List<SceneStatic>();
         var controls = new List<double[]>();
         var volumes = new List<string>();
@@ -205,6 +238,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             missionStarts.Add((time, stream.MissionResets));
             foreach (var ps in persistedStatics.Values) allStatics.Add(ps with { EndMs = time });
             persistedStatics.Clear();
+            turrets.Clear();
             missionStartMs = time;
             lastTeamScores.Clear();
             lastServerScores.Clear();
@@ -1638,10 +1672,17 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         // permanent for the mission even when they leave the recording player's network scope.
                         // Deployables persist from first sight until destroyed (DamageState == 2) or mission reset.
                         var skey = (kind, shape.ToLowerInvariant(), (int)MathF.Round(g.X * 2f), (int)MathF.Round(g.Y * 2f), (int)MathF.Round(g.Z * 2f));
+                        TurretTrack turret = null;
+                        if (g.Class == "Turret")
+                        {
+                            if (!turrets.TryGetValue(skey, out turret)) turrets[skey] = turret = new TurretTrack();
+                            turret.Add(g, time);
+                        }
                         if (!isInterior && IsDeployableShape(shape))
                         {
                             if (g.DamageState == 2)
                             {
+                                turrets.Remove(skey);
                                 if (persistedStatics.Remove(skey, out var destroyed))
                                     allStatics.Add(destroyed with { EndMs = time });
                             }
@@ -1650,14 +1691,14 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                                 uint startMs = persistedStatics.TryGetValue(skey, out var prevD) ? prevD.StartMs : time;
                                 persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                     (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), startMs, uint.MaxValue);
+                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), startMs, uint.MaxValue, turret?.Samples);
                             }
                         }
                         else
                         {
                             persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                 (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue);
+                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, turret?.Samples);
                         }
                     }
                 }

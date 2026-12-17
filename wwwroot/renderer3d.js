@@ -599,7 +599,27 @@
       for (let f = 0; f < frameCount; f++) frames.push(readF(n));
       if (!sequences.has(name)) sequences.set(name, { name, duration, cyclic, frames });
     }
-    return { parts, nodes, rest, sequences, seqNames, scratch: new Float32Array(n) };
+    return { parts, nodes, rest, sequences, seqNames, scratch: new Float32Array(n), turret: parseTurret(dv, p, parts, nodeCount - 1) };
+  }
+
+  // Optional "TRE1" block after the sequences: a turret's node tree and what each of its threads moves.
+  function parseTurret(dv, p, parts, mounts) {
+    if (dv.byteLength < p + 4 || dv.getUint32(p) !== 0x54524531) return null;
+    p += 4;
+    const u16 = () => { p += 2; return dv.getUint16(p - 2, true); };
+    const f32 = count => { const a = new Float32Array(count); for (let i = 0; i < count; i++, p += 4) a[i] = dv.getFloat32(p, true); return a; };
+    const nodes = Array.from({ length: u16() }, () => { const parent = (u16() << 16) >> 16; return { parent, rest: f32(12) }; });
+    const slots = Array.from({ length: parts }, () => ({ node: u16(), at: f32(3) }));
+    for (let i = 0; i < mounts; i++) slots.push({ node: u16(), at: [0, 0, 0] });
+    const level = f32(1)[0], threads = new Map();
+    for (let n = dv.getUint8(p++); n > 0; n--) {
+      let name = '';
+      for (let len = u16(); len > 0; len--) name += String.fromCharCode(dv.getUint8(p++));
+      const duration = f32(1)[0], frames = u16(), moved = new Map();
+      for (let m = u16(); m > 0; m--) moved.set(u16(), f32(frames * 12));
+      threads.set(name, { duration, frames, moved, drawn: new Uint8Array(dv.buffer.slice(p, p += frames * parts)) });
+    }
+    return { nodes, slots, level, threads, worlds: nodes.map(() => new Float32Array(12)), local: new Float32Array(12) };
   }
 
   // Optional "MRF1" block: whole-mesh frames of a cel-animated DTS (jet flames). Returns frame timing.
@@ -729,6 +749,60 @@
       if (s && s.cyclic) return samplePose(anim, name, timeSec);
     }
     return null;
+  }
+
+  // Where a turret's threads stand at ms (0-1 each), as the game runs them: it opens over its power sequence with the
+  // barrel level, plays its fire sequence from the start at each shot and holds its end, and to close turns back to 0
+  // first, then runs power backward. One without a power sequence (deployed) only turns and aims, and shows no shot.
+  // The aim comes several times a second and the game jumps to each; here it glides over the last 250 ms before one.
+  function turretThreads(turret, list, ms) {
+    const i = Math.max(0, sampleIndexAt(list, ms)), a = list[i], b = list[i + 1];
+    let [, rot, elevate, state, since, shot] = a;
+    const f = b ? clamp(1 - (b[0] - ms) / Math.min(250, Math.max(1, b[0] - a[0])), 0, 1) : 0;
+    if (f > 0) {
+      rot += (b[1] - rot - Math.round(b[1] - rot)) * f;
+      rot -= Math.floor(rot);
+      elevate += (b[2] - elevate) * f;
+    }
+    const power = turret.threads.get('power'), fire = turret.threads.get('fire');
+    const run = (thread, from) => clamp((ms - from) / 1000 / Math.max(0.001, thread.duration), 0, 1);
+    if (!power) return { deploy: 1, turn: rot, elevate };
+    if (state === 3 && fire) return { fire: run(fire, shot), turn: rot, elevate };
+    const open = state === 3 ? 1 : state === 2 ? run(power, since) : a[1] !== 0 ? 1 : 1 - run(power, since);
+    return { power: open, turn: rot, elevate: turret.level };
+  }
+
+  // The pose those threads give: each node follows the first of them that moves it, else its default transform.
+  function turretPose(anim, list, ms) {
+    const t = anim.turret, at = turretThreads(t, list, ms), out = anim.scratch, l = t.local;
+    const on = [...t.threads].filter(([name]) => at[name] != null).map(([name, th]) => {
+      const x = at[name] * (th.frames - 1), k = Math.min(th.frames - 2, Math.floor(x));
+      return { th, k, f: x - k };
+    });
+    t.nodes.forEach((node, n) => {
+      const by = on.find(o => o.th.moved.has(n));
+      let m = node.rest;
+      if (by) {
+        const keys = by.th.moved.get(n), o = by.k * 12;
+        for (let j = 0; j < 12; j++) l[j] = keys[o + j] + (keys[o + 12 + j] - keys[o + j]) * by.f;
+        m = l;
+      }
+      const w = t.worlds[n], p = node.parent < 0 ? null : t.worlds[node.parent];
+      if (!p) w.set(m);
+      else for (let r = 0; r < 12; r += 4) for (let c = 0; c < 4; c++)
+        w[r + c] = p[r] * m[c] + p[r + 1] * m[4 + c] + p[r + 2] * m[8 + c] + (c === 3 ? p[r + 3] : 0);
+    });
+    out.set(anim.rest);
+    const show = on[0]; // power, fire or deploy: the parts a shot shows (its flash) and hides
+    t.slots.forEach(({ node, at: v }, s) => {
+      const w = t.worlds[node], o = s * 12;
+      if (s < anim.parts && !show.th.drawn[Math.round(show.k + show.f) * anim.parts + s]) { out.fill(0, o, o + 12); return; }
+      for (let r = 0; r < 12; r += 4) {
+        out[o + r] = w[r]; out[o + r + 1] = w[r + 1]; out[o + r + 2] = w[r + 2];
+        out[o + r + 3] = w[r + 3] + w[r] * v[0] + w[r + 1] * v[1] + w[r + 2] * v[2];
+      }
+    });
+    return out;
   }
 
   // A recording that changes map carries each mission's scene (scene.missions, each from its startMs on): the one in
@@ -3159,7 +3233,7 @@
               const mesh = this._shapes.get(key) || this._shapes.get(key + '.dts');
               if (mesh) {
                 this._drawTexturedMesh(mesh.batches, [s.x, s.y, s.z], tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0),
-                  '', [1, 1, 1], staticPose(mesh.anim, key, timeSec));
+                  '', [1, 1, 1], s.turret?.length && mesh.anim?.turret ? turretPose(mesh.anim, s.turret, ms) : staticPose(mesh.anim, key, timeSec));
               } else if (!this.assetStats.active) {
                 const col = s.team >= 0 ? teamRgb(s.team).map(v => v * 0.8) : [0.5, 0.6, 0.58];
                 pushBox(dynTris, s.x, s.y, s.z + 1.2, 2.2, 2.2, 2.4, s.rotZ || 0, col);
@@ -3577,5 +3651,5 @@
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
   ReplayRenderer3D.stripWaveTag = stripWaveTag;
-  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts };
+  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts, turretThreads, turretPose };
 })(globalThis);

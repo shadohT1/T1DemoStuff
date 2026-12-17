@@ -386,6 +386,21 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Formats
             /// <summary>Per part: drawn by the last SampleRigid (hidden parts collapse to the origin, as Sample writes them).</summary>
             public bool[] RigidVisible { get; private set; }
             public int RigidPartCount => RigidParts()?.Length ?? 0;
+            /// <summary>The node a part hangs from and its offset there.</summary>
+            public (int Node, TribesFloat3 Offset) RigidPartMount(int part)
+            {
+                var obj = _plan.Shape.Objects[RigidParts()[part]];
+                return (obj.NodeIndex, obj.Offset);
+            }
+            public int NodeParent(int node) => _parents[node];
+            /// <summary>A node's transform in its parent, as 3x4 rows: its default, or (sampled) as the last SampleRigid's
+            /// sequences set it, null when none of them moves the node.</summary>
+            public float[] NodeLocal(int node, bool sampled)
+            {
+                if (sampled && !_locals[node].HasValue) return null;
+                Matrix m = sampled ? _locals[node].GetValueOrDefault() : _defaultLocals[node];
+                return new[] { m.M00, m.M01, m.M02, m.X, m.M10, m.M11, m.M12, m.Y, m.M20, m.M21, m.M22, m.Z };
+            }
 
             private int[] RigidParts(bool allowMultiFrame = false)
             {

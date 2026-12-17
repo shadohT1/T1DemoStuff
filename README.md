@@ -40,6 +40,7 @@ Drop one or more `.rec` files onto the page. When a local Tribes installation is
 - Players play their stock DTS sequences from the recorded state (run, side, back, jet, fall, crouch, death, piloting), weapons play activation/spin/fire/reload, and jetting armors show their stock `lflame`/`mflame`/`hflame` with exhaust smoke. The first-person weapon is mounted at the armor's hand node relative to its eye, as the game does.
 - The HUD is the stock layout drawn from your installation's own `hudtrans`, `HH_`/`HJ_`, `I_*`, `ammoSh`, `Compass`, `ping` and flag bitmaps and its PFT fonts (`fonts.vol` page bitmaps on 1.11, `.pft.000.png` pages on 1.40).
 - **IFF** markers and **Names** are each **In game**, **Always**, or **Off**. In game follows Tribes: first person only, a marker for each player the recorder's team has on its sensors with nothing in the way, and the name and health of the one under the crosshair. Always puts them over every player in any view, for movies and overviews.
+- Turrets open, turn to their target, recoil as they fire and close again, as the recording has them.
 - Rain and snow fall as in the game, and are gone deep inside buildings.
 - Toggle **Trails** and **Projectiles**, adjust **FOV**, or control **Volume / Mute** for spatialized 3D Tribes sound effects and voice packs (loaded directly from your local `sound.vol`/`sound.zip` and `voices\` archives).
 

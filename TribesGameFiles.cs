@@ -1119,7 +1119,82 @@ sealed class TribesGameFiles
         bw.Flush();
         long end = ms.Position;
         ms.Position = countPos; bw.Write(written); bw.Flush(); ms.Position = end;
+        if (SeqIndex("turn") >= 0 && SeqIndex("elevate") >= 0) WriteTurretThreads(bw, shape, sampler, nodeNames, SeqIndex, visSeq);
         return ms.ToArray();
+    }
+
+    // A turret runs several threads at once (aim, height and power, shot or deploy), and a node moved by more than one
+    // follows the thread of the lowest priority number, so whole poses can't be combined: the page builds them from the
+    // nodes. Layout after the sequences: "TRE1", u16 node count, per node i16 parent and its default transform in it; per
+    // part u16 node and offset; per mount node (all but the last, the root delta) u16 node; f32 elevation of a level
+    // barrel; u8 thread count, then per thread, first in priority first: name as above, f32 duration (s), u16 frames, u16
+    // nodes moved, per node u16 node and its transform at each frame; per frame one byte per part, 1 if drawn.
+    static void WriteTurretThreads(BinaryWriter bw, TribesShape shape, TribesShapeStaticMeshBuilder.PositionSampler sampler,
+        List<string> mounts, Func<string, int> seqIndex, int visSeq)
+    {
+        int parts = sampler.RigidPartCount;
+        var nodes = new List<int>(); // parents first
+        void Add(int node) { if (node < 0 || nodes.Contains(node)) return; Add(sampler.NodeParent(node)); nodes.Add(node); }
+        int NodeOf(string name) => Enumerable.Range(0, shape.Nodes.Count).First(i => shape.Nodes[i].NameIndex is int n && n >= 0 && n < shape.Names.Count && shape.Names[n] == name);
+        for (int p = 0; p < parts; p++) Add(sampler.RigidPartMount(p).Node);
+        foreach (string m in mounts) Add(NodeOf(m));
+        void Rows(float[] m) { foreach (float f in m) bw.Write(f); }
+
+        bw.Write(Encoding.ASCII.GetBytes("TRE1"));
+        bw.Write((ushort)nodes.Count);
+        foreach (int n in nodes)
+        {
+            bw.Write((short)nodes.IndexOf(sampler.NodeParent(n)));
+            Rows(n == 0 ? new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 } : sampler.NodeLocal(n, false)); // node 0 stays identity, as above
+        }
+        for (int p = 0; p < parts; p++)
+        {
+            var (node, at) = sampler.RigidPartMount(p);
+            bw.Write((ushort)nodes.IndexOf(node)); bw.Write(at.X); bw.Write(at.Y); bw.Write(at.Z);
+        }
+        foreach (string m in mounts) bw.Write((ushort)nodes.IndexOf(NodeOf(m)));
+
+        bool Pose(int seq, float t)
+        {
+            var samples = new List<TribesShapeStaticSequenceSample> { new(seq, t) };
+            if (visSeq >= 0) samples.Add(new TribesShapeStaticSequenceSample(visSeq, 0f));
+            return sampler.SampleRigid(samples, false, out _, rootNodeIdentity: true);
+        }
+        // The game reads the barrel's lowest and highest angle from the two ends of the elevate sequence; level is 0.
+        float Angle(float t) => Pose(seqIndex("elevate"), t) && sampler.TryGetNodePose("dummy muzzle", out var m, out _)
+            ? MathF.Asin(Math.Clamp(m.AxisY.Z, -1f, 1f)) : 0f;
+        float low = Angle(0f), high = Angle(1f);
+        bw.Write(high != low ? Math.Clamp(-low / (high - low), 0f, 1f) : 0.5f);
+
+        // The game puts power at priority -1 and the shot at 0, ahead of what the file gives the others.
+        bool powered = seqIndex("power") >= 0;
+        var threads = new[] { "power", "fire", "deploy", "turn", "elevate" }.Where(n => seqIndex(n) >= 0 && (powered || n != "fire"))
+            .OrderBy(n => n == "power" ? -1 : n == "fire" ? 0 : shape.Sequences[seqIndex(n)].Priority).ToList();
+        bw.Write((byte)threads.Count);
+        foreach (string name in threads)
+        {
+            int si = seqIndex(name);
+            float duration = shape.Sequences[si].Duration;
+            int frames = name is "turn" ? 65 : name is "elevate" ? 17 : Math.Clamp((int)MathF.Ceiling(duration * 30f) + 1, 2, 200);
+            var moved = new SortedDictionary<int, List<float[]>>();
+            var drawn = new List<byte>();
+            for (int k = 0; k < frames; k++)
+            {
+                Pose(si, k / (float)(frames - 1));
+                for (int i = 0; i < nodes.Count; i++)
+                    if (nodes[i] != 0 && sampler.NodeLocal(nodes[i], true) is { } m)
+                    {
+                        if (!moved.TryGetValue(i, out var list)) moved[i] = list = new List<float[]>();
+                        list.Add(m);
+                    }
+                for (int p = 0; p < parts; p++) drawn.Add((byte)(sampler.RigidVisible[p] ? 1 : 0));
+            }
+            byte[] nb = Encoding.UTF8.GetBytes(name);
+            bw.Write((ushort)nb.Length); bw.Write(nb);
+            bw.Write(duration); bw.Write((ushort)frames); bw.Write((ushort)moved.Count);
+            foreach (var (i, list) in moved) { bw.Write((ushort)i); foreach (var m in list) Rows(m); }
+            bw.Write(drawn.ToArray());
+        }
     }
 
     // Decodes a texture for WebAssembly without re-encoding palettized bitmaps through ZLib PNG compression:
