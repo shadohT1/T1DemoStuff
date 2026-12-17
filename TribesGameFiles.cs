@@ -1129,9 +1129,9 @@ sealed class TribesGameFiles
     // A turret runs several threads at once (aim, height and power, shot or deploy), and a node moved by more than one
     // follows the thread of the lowest priority number, so whole poses can't be combined: the page builds them from the
     // nodes. Layout after the sequences: "TRE1", u16 node count, per node i16 parent and its default transform in it; per
-    // part u16 node and offset; per mount node (all but the last, the root delta) u16 node; f32 elevation of a level
-    // barrel; u8 thread count, then per thread, first in priority first: name as above, f32 duration (s), u16 frames, u16
-    // nodes moved, per node u16 node and its transform at each frame; per frame one byte per part, 1 if drawn.
+    // part u16 node and offset; per mount node (all but the last, the root delta) u16 node; f32 lowest and highest
+    // elevation of the barrel (radians); u8 thread count, then per thread, first in priority first: name as above, f32
+    // duration (s), u16 frames, u16 nodes moved, per node u16 node and its transform at each frame; per frame one byte per part, 1 if drawn.
     static void WriteTurretThreads(BinaryWriter bw, TribesShape shape, TribesShapeStaticMeshBuilder.PositionSampler sampler,
         List<string> mounts, Func<string, int> seqIndex, int visSeq)
     {
@@ -1166,8 +1166,7 @@ sealed class TribesGameFiles
         // The game reads the barrel's lowest and highest angle from the two ends of the elevate sequence; level is 0.
         float Angle(float t) => Pose(seqIndex("elevate"), t) && sampler.TryGetNodePose("dummy muzzle", out var m, out _)
             ? MathF.Asin(Math.Clamp(m.AxisY.Z, -1f, 1f)) : 0f;
-        float low = Angle(0f), high = Angle(1f);
-        bw.Write(high != low ? Math.Clamp(-low / (high - low), 0f, 1f) : 0.5f);
+        bw.Write(Angle(0f)); bw.Write(Angle(1f));
 
         // The game puts power at priority -1 and the shot at 0, ahead of what the file gives the others.
         bool powered = seqIndex("power") >= 0;

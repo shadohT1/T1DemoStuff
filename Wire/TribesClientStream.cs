@@ -30,6 +30,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public bool FireSound, Blocked;
         // Turret: where it points (0 to 1 of its turn), and whether its last update moved it.
         public float TurretRot, TurretElev;
+        public bool TurretSteered; // TurretElev is in radians, up from level
         public bool Turning;
         public int TurretUpdates;
         // Moveable: its path, the waypoint it left and for how many seconds it has been under way. Fade: 1 out, 2 in.

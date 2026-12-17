@@ -88,7 +88,16 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 v.Lift = f.F("lift"); v.Lateral = f.F("lateral"); v.Landed = f.Flag("landed");
                 v.Version++;
             };
-            controlReaders[514] = f => { f.F("rot"); f.F("elev"); f.U("fire", 2); f.Flag("sound"); f.U("state", 4); f.F("energy"); };
+            // The turret the recorder steers. Its ghost updates say nothing meanwhile, so this is all there is of it; angles in
+            // radians, where those have a turn and the elevate sequence go from 0 to 1.
+            controlReaders[514] = f =>
+            {
+                var g = Ghosts[ControlGhost];
+                float turn = f.F("rot") / TwoPi;
+                g.TurretRot = turn - (float)System.Math.Floor(turn); g.TurretElev = f.F("elev"); g.TurretSteered = true;
+                g.FireCount = f.U("fire", 2); g.FireSound = f.Flag("sound"); g.MachineState = f.U("state", 4);
+                f.F("energy");
+            };
             controlReaders[561] = f =>
             {
                 var c = ObserverControl ??= new TribesObserverControl();
@@ -201,7 +210,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             if (f.Flag("init")) DatFile(f, g, GTurret);
             float rot = g.TurretRot, elev = g.TurretElev;
             if (f.Flag("rot")) g.TurretRot = f.UF("rot", 8);
-            if (f.Flag("elev")) g.TurretElev = f.UF("elev", 8);
+            if (f.Flag("elev")) { g.TurretElev = f.UF("elev", 8); g.TurretSteered = false; }
             g.Turning = rot != g.TurretRot || elev != g.TurretElev;
             g.TurretUpdates++;
             if (f.Flag("fire")) g.FireCount = f.U("count", 2);

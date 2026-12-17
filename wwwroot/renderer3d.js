@@ -660,7 +660,7 @@
     const nodes = Array.from({ length: u16() }, () => { const parent = (u16() << 16) >> 16; return { parent, rest: f32(12) }; });
     const slots = Array.from({ length: parts }, () => ({ node: u16(), at: f32(3) }));
     for (let i = 0; i < mounts; i++) slots.push({ node: u16(), at: [0, 0, 0] });
-    const level = f32(1)[0], threads = new Map();
+    const [low, high] = f32(2), threads = new Map();
     for (let n = dv.getUint8(p++); n > 0; n--) {
       let name = '';
       for (let len = u16(); len > 0; len--) name += String.fromCharCode(dv.getUint8(p++));
@@ -668,7 +668,7 @@
       for (let m = u16(); m > 0; m--) moved.set(u16(), f32(frames * 12));
       threads.set(name, { duration, frames, moved, drawn: new Uint8Array(dv.buffer.slice(p, p += frames * parts)) });
     }
-    return { nodes, slots, level, threads, worlds: nodes.map(() => new Float32Array(12)), local: new Float32Array(12) };
+    return { nodes, slots, low, high, threads, worlds: nodes.map(() => new Float32Array(12)), local: new Float32Array(12) };
   }
 
   // The shape's own box, last in its file when it has one.
@@ -814,19 +814,21 @@
   // The aim comes several times a second and the game jumps to each; here it glides over the last 250 ms before one.
   function turretThreads(turret, list, ms) {
     const i = Math.max(0, sampleIndexAt(list, ms)), a = list[i], b = list[i + 1];
-    let [, rot, elevate, state, since, shot] = a;
+    const raised = rad => turret.high === turret.low ? 0.5 : clamp((rad - turret.low) / (turret.high - turret.low), 0, 1);
+    const up = s => s[6] ? raised(s[2]) : s[2];
+    let [, rot, , state, since, shot] = a, elevate = up(a);
     const f = b ? clamp(1 - (b[0] - ms) / Math.min(250, Math.max(1, b[0] - a[0])), 0, 1) : 0;
     if (f > 0) {
       rot += (b[1] - rot - Math.round(b[1] - rot)) * f;
       rot -= Math.floor(rot);
-      elevate += (b[2] - elevate) * f;
+      elevate += (up(b) - elevate) * f;
     }
     const power = turret.threads.get('power'), fire = turret.threads.get('fire');
     const run = (thread, from) => clamp((ms - from) / 1000 / Math.max(0.001, thread.duration), 0, 1);
     if (!power) return { deploy: 1, turn: rot, elevate };
     if (state === 3 && fire) return { fire: run(fire, shot), turn: rot, elevate };
     const open = state === 3 ? 1 : state === 2 ? run(power, since) : a[1] !== 0 ? 1 : 1 - run(power, since);
-    return { power: open, turn: rot, elevate: turret.level };
+    return { power: open, turn: rot, elevate: raised(0) };
   }
 
   // The pose those threads give: each node follows the first of them that moves it, else its default transform.
@@ -1952,7 +1954,19 @@
             hideGhost: ctrl.ghost, vehicleGhost: -1, firstPerson: true, isRecorderPov: true,
             label: 'Recorded (1st Person)' + (focus ? ' · ' + focus.name : ''),
             focus
-          };        } else if (ctrl.kind === 2) {
+          };
+        } else if (ctrl.kind === 3) {
+          // The turret the recorder steers, seen from its "dummy eye" (Turret::getEyeTransform).
+          const s = (demo.scene.statics || []).find(s => s.turret && hypot3(s.x - ctrl.x, s.y - ctrl.y, s.z - ctrl.z) < 0.1 && ms >= s.startMs && ms <= s.endMs);
+          const anim = s && (this._shapes.get(s.shape.toLowerCase()) || this._shapes.get(s.shape.toLowerCase() + '.dts'))?.anim;
+          const eye = anim?.turret && nodeMatrix(anim, turretPose(anim, s.turret, ms), 'dummy eye');
+          cam = {
+            pos: add([ctrl.x, ctrl.y, ctrl.z], eye ? mat3Apply(tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), [eye[3], eye[7], eye[11]]) : [0, 0, 1.5]),
+            yaw: ctrl.yaw, pitch: ctrl.pitch,
+            hideGhost: -1, vehicleGhost: -1, turret: s, firstPerson: true, isRecorderPov: true,
+            label: 'Recorded Turret', focus
+          };
+        } else if (ctrl.kind === 2) {
           const b = cameraBasis(ctrl.yaw, ctrl.pitch);
           const pos = add(add([ctrl.x, ctrl.y, ctrl.z + 1.95], mul(b.forward, 1.35)), mul(b.up, 0.25));
           cam = {
@@ -2225,7 +2239,7 @@
     }
 
     _drawFirstPersonWeapon(cam, basis, sx, sy, sunDir, sunCol, ambCol, hazeCol, fogStart, fogEnd, hud, scene, timeSec) {
-      if (!cam.firstPerson || cam.vehicleGhost >= 0) return;
+      if (!cam.firstPerson || cam.vehicleGhost >= 0 || cam.turret) return;
       const focus = cam.focus;
       if (focus && (focus.dead || focus.mounted)) return;
       const recPov = !!cam.isRecorderPov;
@@ -2379,9 +2393,9 @@
     }
 
     // Whether terrain, a building, a fixture or a vehicle stands between two points (SimContainer::findLOS). Not the
-    // fixture one looks at (target), nor the vehicles told apart by own.
+    // fixtures in skip (the one looked at, the turret looked from), nor the vehicles told apart by own.
     // ponytail: shapes are tested as they stand at rest, not with a turret's barrel turned or a station at work.
-    sightBlocked(scene, ms, a, b, own = () => false, target = null) {
+    sightBlocked(scene, ms, a, b, own = () => false, skip = []) {
       const d = sub(b, a), g = this._terrainGpu?.ground;
       if (g) {
         const [ox, oy] = this._terrainGpu.cells[0], tile = this._terrainGpu.tile;
@@ -2399,7 +2413,7 @@
       }
       const shapeOf = name => { const k = (name || '').toLowerCase(); return this._shapes.get(k) || this._shapes.get(k + '.dts'); };
       for (const s of scene.statics || []) {
-        if (s === target || s.solid === false || ms < s.startMs || ms > s.endMs) continue;
+        if (skip.includes(s) || s.solid === false || ms < s.startMs || ms > s.endMs) continue;
         if (s.kind === 'Interior') {
           const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
           if (faces && meetsFaces(faces, [s.x, s.y, s.z], [s.rotX || 0, s.rotY || 0, s.rotZ || 0], a, d)) return true;
@@ -2456,7 +2470,7 @@
         const [w, h] = /^h/i.test(p.shape) ? [1.6, 2.6] : /^m/i.test(p.shape) ? [1.4, 2.4] : [1, 2.3];
         // ponytail: the viewer has a rider at the middle of the vehicle, not in the seat, so that vehicle never hides them.
         const own = v => v.ghost === cam.vehicleGhost || (p.mounted && hypot3(v.x - p.x, v.y - p.y, v.z - p.z) < 1);
-        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h], own)) continue;
+        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h], own, [cam.turret])) continue;
         out.tags.push({ p, scr, friend: teams && p.team === team });
         const aim = aimedAt(scr, w, h, p.x, p.y, p.z);
         if (aim) out.target = { name: p.name, damage: aim.bar ? p.damage : -1 };
@@ -2464,7 +2478,7 @@
       if (out.target?.damage >= 1) out.target = null;
       let fixture = null;
       for (const s of scene.statics || []) {
-        if (!s.targets || ms < s.startMs || ms > s.endMs) continue;
+        if (!s.targets || s === cam.turret || ms < s.startMs || ms > s.endMs) continue;
         const is = s.targets.filter(t => t.ms <= ms).pop();
         if (!is || is.team !== team) continue;
         const box = (this._shapes.get((s.shape || '').toLowerCase()) || this._shapes.get((s.shape || '').toLowerCase() + '.dts'))?.box;
@@ -2480,7 +2494,7 @@
         if (aim) fixture = { s, mid, name: is.name, scr, icon: s.icon, damage: aim.bar && s.damage?.length ? s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][1] : -1 };
       }
       // Only the nearest is tested for something in the way; then the player behind it, if any, stays named.
-      if (fixture && !this.sightBlocked(scene, ms, cam.pos, fixture.mid, v => v.ghost === cam.vehicleGhost, fixture.s)) out.target = fixture;
+      if (fixture && !this.sightBlocked(scene, ms, cam.pos, fixture.mid, v => v.ghost === cam.vehicleGhost, [cam.turret, fixture.s])) out.target = fixture;
       return out;
     }
 

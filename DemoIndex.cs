@@ -7,7 +7,8 @@ record Point(uint Ms, float X, float Y, float Z, int Ghost);
 record ScenePlayer(int Id, string Name, int Team, string Skin);
 record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs,
     // A turret's aim on each change: ms, rotation 0-1 of a turn, elevation 0-1, state (0 closed, 1 closing, 2 opening,
-    // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired.
+    // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired; then 1 if the elevation
+    // is in radians (the recorder steers it, or let go of it and it hasn't aimed since).
     List<double[]> Turret = null,
     // A door's or elevator's place on each change: ms, x, y, z, rotation x, y, z, fade (0 none, 1 out, 2 in), fade start.
     List<double[]> Moves = null,
@@ -177,8 +178,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 if (g.FireCount != FireCount) shot = ms;
             }
             Ghost = g; FireCount = g.FireCount;
-            var now = new[] { ms, Math.Round(g.TurretRot, 4), Math.Round(g.TurretElev, 4), state, since, shot };
-            if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) Samples.Add(now);
+            var now = new List<double> { ms, Math.Round(g.TurretRot, 4), Math.Round(g.TurretElev, 4), state, since, shot };
+            if (g.TurretSteered) now.Add(1);
+            if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) Samples.Add(now.ToArray());
         }
     }
 
@@ -1844,6 +1846,11 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     ExpandBounds(vc.X, vc.Y, vc.Z);
                     ctrlSample = new[] { (double)time, 2.0, stream.ControlGhost, R2(vc.X), R2(vc.Y), R2(vc.Z), R3(vc.RotZ), R3(vc.RotX), -1.0, R3(vc.RotY) };
                     hudSample = new[] { (double)time, R3(Math.Clamp(1.0 - vc.Damage, 0.0, 1.0)), R3(Math.Clamp(vc.Energy, 0.0, 1.0)), R2(stream.DamageFlash), -1, -1, -1, 0, 0, 0, localFireSeq, vc.Sensor };
+                }
+                else if (cg?.Class == "Turret" && cg.TurretSteered && cg.HasPosition)
+                {
+                    // ponytail: the turret's foot and an upright turn; the page adds the height of its eye.
+                    ctrlSample = new[] { (double)time, 3.0, stream.ControlGhost, R2(cg.X), R2(cg.Y), R2(cg.Z), R3(cg.RotZ + cg.TurretRot * 2 * Math.PI), R3(cg.TurretElev), -1.0, 0.0 };
                 }
                 else if (cg?.Class == "ObserverCamera" && stream.ObserverControl is { Mode: >= 0 } oc)
                 {

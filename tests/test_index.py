@@ -1,6 +1,7 @@
 """Run this test after a Release build."""
 
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -550,10 +551,17 @@ class IndexTest(unittest.TestCase):
 
     def test_turret_samples(self):
         # A turret seen open at 1 s, with shots before it that don't count; it shoots at 2 s, starts to close at 3 s, is back
-        # at 0 at 4 s and opens again at 5 s.
-        def turret(new=False, rot=None, elev=None, fire=None, state=None):
+        # at 0 at 4 s and opens again at 5 s. At 6 s the recorder steers it, half a turn round and 0.25 rad down; the next
+        # shot and the next aim are theirs, and at 7 s it aims by itself again.
+        def turret(new=False, rot=None, elev=None, fire=None, state=None, steer=None):
             w = BitWriter()
-            w.u(0, 2); w.flag(False); w.flag(False)  # no rates, events or control
+            w.u(0, 2); w.flag(False); w.flag(steer is not None)  # no rates or events; control
+            if steer:
+                w.u(0, 3); w.flag(False); w.u(0, 32); w.flag(True); w.u(0, 8); w.u(3, 10)  # mode, scores, ack, flash, ghost
+                w.f32(steer[0]); w.f32(steer[1]); w.u(steer[2], 2); w.flag(False); w.u(3, 4); w.f32(200)
+                w.flag(False); w.flag(False)  # inventory
+                w.flag(True); w.flag(False); w.u(0, 3); w.flag(True); w.u(3, 3); w.flag(False); w.flag(True); w.flag(False)
+                return w.to_bytes()  # its ghost update: skipped
             w.flag(True); w.flag(False); w.u(0, 3)
             w.flag(True); w.u(3, 3); w.flag(False)
             if new: w.u(514, 10)
@@ -571,7 +579,8 @@ class IndexTest(unittest.TestCase):
             return w.to_bytes()
         recording = bytearray(struct.pack("<II", 2048, 2049))
         for ms, packet in ((1000, turret(True, 51, 102, 3, 3)), (2000, turret(fire=0)), (2500, turret()), (3000, turret(state=1)),
-                           (4000, turret(rot=0)), (4500, turret(state=0)), (5000, turret(state=2))):
+                           (4000, turret(rot=0)), (4500, turret(state=0)), (5000, turret(state=2)),
+                           (6000, turret(steer=(math.pi, -0.25, 0))), (6500, turret(steer=(-math.pi / 2, 0.5, 1))), (7000, turret(rot=51, elev=102))):
             recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
         recording.extend(struct.pack("<I", 0xffffffff))
         result = run_index(recording)
@@ -580,7 +589,10 @@ class IndexTest(unittest.TestCase):
         ago = -1000000
         self.assertEqual(fixture.get("Turret"), [
             [1000, 0.2, 0.4, 3, ago, ago], [2000, 0.2, 0.4, 3, ago, 2000], [3000, 0.2, 0.4, 1, ago, 2000],
-            [4000, 0, 0.4, 1, 4000, 2000], [4500, 0, 0.4, 0, 4000, 2000], [5000, 0, 0.4, 2, 5000, 2000]])
+            [4000, 0, 0.4, 1, 4000, 2000], [4500, 0, 0.4, 0, 4000, 2000], [5000, 0, 0.4, 2, 5000, 2000],
+            [6000, 0.5, -0.25, 3, 5000, 2000, 1], [6500, 0.75, 0.5, 3, 5000, 6500, 1], [7000, 0.2, 0.4, 3, 5000, 6500]])
+        self.assertEqual([c[:8] for c in result["Scene"]["Controls"]], [
+            [6000, 3, 3, 10, 20, 5, 4.142, -0.25], [6500, 3, 3, 10, 20, 5, 5.712, 0.5]])
 
     def test_door_on_its_path(self):
         # A door sends no position, only its path and how far along it is. Seen closed at 1 s; at 2 s it is halfway to the

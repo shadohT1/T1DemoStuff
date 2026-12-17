@@ -90,6 +90,10 @@ if (Object.keys(blocked).filter(k => blocked[k]).join() !== 'plain,item,before,s
 field.lastVehicles = [{ ghost: 7, shape: 'screen', x: 30, y: 20, z: 0 }];
 if (look1({}) !== '2084f|' || look1({ vehicleGhost: 7 }) !== '2049e,2084f|p2049 0.4') fail('vehicle in the way');
 field.lastVehicles = [];
+// From a turret its own shape is not in the way, and it is not named.
+statics = [put({ targets: [{ ms: 0, team: 0, name: 'Turret' }] })];
+if (look1({ turret: statics[0] }) !== '2049e,2084f|p2049 0.4') fail('seen from a turret: ' + look1({ turret: statics[0] }));
+statics = [];
 // A fixture of the viewer's team under the crosshair: named, and its own shape is not in the way. Not the other team's,
 // nor before it is known, nor with a building in front; a nearer player goes first.
 const fixtureNamed = (over, ms = 10) => { statics = [].concat(over).map(put); const seen = look1({}, [[0, 0, 0, 0, 0]], ms); statics = []; return seen.split('|')[1]; };
@@ -117,7 +121,7 @@ if (!fell) fail('rain does not fall 1.5 m in 10 ms');
 // while it turns back to 0, then closes. Without a power sequence it only aims.
 const { turretThreads, turretPose } = g.ReplayRenderer3D.debug;
 const thread = (duration, moved = new Map()) => ({ duration, moved, frames: 2, drawn: new Uint8Array([1, 1]) });
-const gun = { level: 0.4, threads: new Map([['power', thread(1)], ['fire', thread(2)], ['turn', thread(0.1)], ['elevate', thread(0.3)]]) };
+const gun = { low: -0.4, high: 0.6, threads: new Map([['power', thread(1)], ['fire', thread(2)], ['turn', thread(0.1)], ['elevate', thread(0.3)]]) };
 const aims = [[1000, 0.95, 0.4, 2, 1000, -1e6], [2000, 0.05, 0.6, 3, 1000, -1e6], [3000, 0.05, 0.6, 3, 1000, 3000],
   [6000, 0.05, 0.6, 1, 1000, 3000], [7000, 0, 0.6, 1, 7000, 3000]];
 const stands = (t, turret = gun) => Object.entries(turretThreads(turret, aims, t)).map(([k, v]) => k + ' ' + (Math.round(v * 1000) % 1000 === 0 && k === 'turn' ? 0 : +v.toFixed(3))).join(', ');
@@ -125,11 +129,14 @@ for (const [t, want] of [[1500, 'power 0.5, turn 0.95, elevate 0.4'], [1875, 'po
   [4000, 'fire 0.5, turn 0.05, elevate 0.6'], [5500, 'fire 1, turn 0.05, elevate 0.6'], [6500, 'power 1, turn 0.05, elevate 0.4'],
   [7250, 'power 0.75, turn 0, elevate 0.4'], [9000, 'power 0, turn 0, elevate 0.4'], [1500, 'power 0.5, turn 0.95, elevate 0.4']])
   if (stands(t) !== want) fail('turret at ' + t + ': ' + stands(t));
-const bare = { level: 0.4, threads: new Map([['deploy', thread(1)], ['turn', thread(0.1)]]) };
+// One the recorder steers has its elevation in radians.
+const steered = Object.values(turretThreads(gun, [[1000, 0.05, 0.1, 3, 0, 0, 1], [1200, 0.05, 0.3, 3, 0, 0, 1], [2000, 0.05, 0.9, 3, 0, 0]], 1100));
+if (Math.abs(steered[2] - 0.6) > 1e-9) fail('steered turret: ' + steered);
+const bare = { low: -0.4, high: 0.6, threads: new Map([['deploy', thread(1)], ['turn', thread(0.1)]]) };
 if (stands(4000, bare) !== 'deploy 1, turn 0.05, elevate 0.6') fail('deployed turret: ' + stands(4000, bare));
 // The pose: a thread of higher priority keeps its node, and a child follows its parent.
 const at = x => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0], keys = (a, b) => new Float32Array([...at(a), ...at(b)]);
-const rig = { parts: 1, rest: new Float32Array(12), scratch: new Float32Array(12), turret: { level: 0, local: new Float32Array(12),
+const rig = { parts: 1, rest: new Float32Array(12), scratch: new Float32Array(12), turret: { low: 0, high: 1, local: new Float32Array(12),
   nodes: [{ parent: -1, rest: at(100) }, { parent: 0, rest: at(0) }], worlds: [new Float32Array(12), new Float32Array(12)], slots: [{ node: 1, at: [1, 0, 0] }],
   threads: new Map([['deploy', thread(1, new Map([[0, keys(0, 8)]]))], ['turn', thread(1, new Map([[0, keys(50, 50)], [1, keys(0, 20)]]))]]) } };
 if (Math.abs(turretPose(rig, aims, 4000)[3] - 10) > 1e-4) fail('turret pose: ' + turretPose(rig, aims, 4000)[3]);
