@@ -55,6 +55,23 @@ const indoors = (batches, ...at) => {
 if (interiorFaces(sides).tris.filter(t => t[10]).length !== 4) fail('floors and walls');
 const rooms = [indoors(sides, 96, 103, 8), indoors(sides.filter((_, i) => i !== 1), 96, 103, 8), indoors(sides, 120, 103, 8), indoors(sides, 96, 103, 15.5)].join();
 if (rooms !== 'true,false,false,false') fail('indoors: ' + rooms);
+// Rain: the same drops for the same moment whatever came before, spread over the ball, none nearer than asked, half as
+// many at half strength; a drop falls at twice the wind's speed.
+const { weatherVerts } = g.ReplayRenderer3D.debug;
+const look = { right: [1, 0, 0], up: [0, 0, 1], forward: [0, 1, 0] };
+const rain = (ms, share, near = 2) => Array.from(weatherVerts([0, 1e6, 2, share, 0, 0, -75], ms, { pos: [50, -20, 10] }, look, near));
+const full = rain(5000, 1);
+const drops = full.length / 54;
+if (Math.abs(drops - 1024) > 100) fail('half of 2048 drops in front: ' + drops);
+rain(9000, 1);
+if (rain(5000, 1).join() !== full.join()) fail('rain differs after a seek back');
+if (Math.abs(rain(5000, 0.5).length / 54 - drops / 2) > 60) fail('rain at half strength');
+for (let i = 0; i < full.length; i += 54) if (Math.hypot(full[i] - 50, full[i + 1] + 20, full[i + 2] - 10) > 110.01) fail('drop outside the ball');
+for (let i = 0, far = rain(5000, 1, 60); i < far.length; i += 54) if (far[i + 1] + 20 < 59.9) fail('drop inside the building');
+const later = rain(5010, 1);
+let fell = 0;
+for (let i = 0; i < 540; i += 54) if (Math.abs(later[i + 2] - full[i + 2] + 1.5) < 1e-3) fell++;
+if (!fell) fail('rain does not fall 1.5 m in 10 ms');
 // Chat text without its arguments: a wave, a mod's own tag, one that ends at a space, one in brackets.
 const lines = ['Yes.~wyes', 'deployed~job:fin~job:am-wait~w', 'Hi ~wbye all', 'One~z[two words] three'].map(t => (g.ReplayRenderer3D.stripWaveTag || (x => x))(t)).join('|');
 if (lines !== 'Yes.|deployed|Hi all|One three') fail('chat arguments: ' + lines);

@@ -51,7 +51,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             Ghost(559, "Planet", Planet);
             Ghost(560, "Sky", Sky);
             Ghost(562, "StarField", (f, g) => { f.Flag("visible"); f.Flag("bottom"); f.Raw("colors", 3 * 96); f.Flag("front"); });
-            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) f.F("intensity"); if (f.Flag("w")) f.Vec("wind"); f.Flag("suspend"); g.Precipitation = f.Flag("rain") ? 2 : 1; });
+            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) g.Intensity = f.F("intensity"); if (f.Flag("w")) g.Wind = f.Vec("wind"); g.WeatherOff = f.Flag("suspend"); g.Precipitation = f.Flag("rain") ? 2 : 1; });
             Ghost(600, "Bullet", (f, g) => Projectile(f, g, GBullet));
             Ghost(601, "Grenade", (f, g) => Projectile(f, g, GGrenade));
             Ghost(602, "RocketDumb", (f, g) => Projectile(f, g, GRocket));

@@ -32,7 +32,11 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public float TurretRot, TurretElev;
         public bool Turning;
         public int TurretUpdates;
-        public int Precipitation;  // Snowfall: 1 snow, 2 rain
+        // Snowfall: 1 snow, 2 rain; share of the engine's drop count, wind (its z is the fall), drawing switched off.
+        public int Precipitation;
+        public float Intensity;
+        public (float X, float Y, float Z) Wind;
+        public bool WeatherOff;
 
         public TribesPlayerState Player;
         public TribesProjectileState Projectile;

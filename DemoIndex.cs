@@ -43,7 +43,8 @@ record DemoScene(
     List<double[]> ShapeSounds,
     List<SceneShapeSoundSet> ShapeSoundSets,
     List<double[]> SoundRanges,
-    List<int[]> FootSounds);
+    List<int[]> FootSounds,
+    List<double[]> Weather); // rain and snow: start ms, end ms, 1 snow or 2 rain, intensity 0-1, wind x, y, z
 // A shape datablock's named sequence sounds: Files[i] (a SoundFiles index) plays while sequence Sequences[i] runs.
 record SceneShapeSoundSet(string Shape, List<string> Sequences, List<int> Files, List<bool> Loops);
 
@@ -342,6 +343,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         // seek into the middle of one still hears it.
         var soundLoops = new List<double[]>();
         var openLoops = new Dictionary<(TribesGhost G, int Key), double[]>();
+        var weather = new List<double[]>();
+        var openWeather = new Dictionary<TribesGhost, double[]>();
         // Shape thread runs as [startMs, endMs, ghost, thread, dtsSequence, soundSet, x, y, z, fresh]; the viewer
         // names the DTS sequence from the loaded shape and looks it up in ShapeSoundSets (fresh: started in view).
         var shapeSounds = new List<double[]>();
@@ -517,8 +520,21 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             int sid = SoundFileId(wav, soundBlock);
             if (sid >= 0) openLoops[(g, key)] = new double[] { ms, 0, sid, follow ? g.Index : -1, R2(x), R2(y), R2(z), R2(gain) };
         }
+        void EndWeather(TribesGhost g, uint ms)
+        {
+            if (!openWeather.Remove(g, out var w)) return;
+            w[1] = ms;
+            if (w[1] > w[0]) weather.Add(w);
+        }
         void StartWeather(TribesGhost g, uint ms)
         {
+            var now = new double[] { ms, 0, g.Precipitation, Math.Clamp(g.Intensity, 0f, 1f), R2(g.Wind.X), R2(g.Wind.Y), R2(g.Wind.Z) };
+            bool falls = !g.WeatherOff && now[3] > 0;
+            if (!openWeather.TryGetValue(g, out var was) || !falls || !was.AsSpan(2).SequenceEqual(now.AsSpan(2)))
+            {
+                EndWeather(g, ms);
+                if (falls) openWeather[g] = now;
+            }
             if (openLoops.ContainsKey((g, 10))) return;
             string wav = g.Precipitation == 2 ? "rain.wav" : "Snow.wav"; // sound.cs: the engine's own 2D loops
             openLoops[(g, 10)] = new double[] { ms, 0, SoundFileId(wav, FlatBlock), -1, 0, 0, 0, 0.5 };
@@ -607,6 +623,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         void EndGhostSounds(TribesGhost g, uint ms)
         {
             for (int key = 0; key < 11; key++) EndLoop(g, key, ms);
+            EndWeather(g, ms);
             if (shapeAudio.Remove(g, out var sa)) for (int i = 0; i < 3; i++) CloseShapeRun(sa, i, ms);
         }
         void EndAllGhostSounds(uint ms)
@@ -1925,7 +1942,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var scene = new DemoScene(players, allStatics, actors, controls, skyColor, hazeColor, bounds,
             volumes, palette, terrain, skyDml, sun, weaponShapes, soundFiles, sounds,
             weaponNames, weaponMounts, packShapes, packNames, packMounts, effectShapeSet.ToList(), hudSamples, teamNames, teamScores, explosions, Gravity, missions,
-            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds);
+            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds, weather);
         return new(end, $"{rec.VersionMajor}.{rec.VersionMinor}", rec.Packets.Count, count, warning,
             marks.OrderBy(m => m.Ms).ToList(), route, scene, info.Finish(end));
     }

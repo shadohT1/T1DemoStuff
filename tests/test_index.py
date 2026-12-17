@@ -494,6 +494,30 @@ class IndexTest(unittest.TestCase):
         self.assertIn("female1/dsgst1", scene["SoundFiles"])
         self.assertEqual(len(scene["Sounds"]), 1)
 
+    def test_weather(self):
+        # Rain arrives at 1 s, turns its wind at 2 s and is switched off at 3 s: two spells, the second with new wind.
+        def snowfall(new, wind, off):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(False)  # no rates, events or control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(534, 10)
+            w.flag(new)
+            if new: w.f32(0.5)
+            w.flag(wind is not None)
+            for v in wind or (): w.f32(v)
+            w.flag(off); w.flag(True)  # suspended, rain
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, snowfall(True, (1, 2, -75), False)), (2000, snowfall(False, (4, 2, -75), False)),
+                           (3000, snowfall(False, None, True)), (4000, snowfall(False, None, True))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        self.assertEqual(result["Scene"].get("Weather"), [[1000, 2000, 2, 0.5, 1, 2, -75], [2000, 3000, 2, 0.5, 4, 2, -75]])
+
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)

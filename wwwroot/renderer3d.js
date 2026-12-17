@@ -469,16 +469,76 @@
     return u < 0 || w < 0 || u + w > 1 ? NaN : u * t[axis] + w * t[3 + axis] + (1 - u - w) * t[6 + axis];
   }
 
-  // Walls, floor and ceiling all around p.
-  function enclosed(tris, p) {
+  // The sides of p with no wall, floor or ceiling in the way: bits 1 and 2 along +x and -x, then y and z.
+  function openSides(tris, p) {
     let open = 63;
     for (const t of tris) for (let axis = 0; axis < 3; axis++) {
       if (!(open >> (2 * axis) & 3)) continue;
       const at = faceOnAxis(t, axis, p);
       if (at > p[axis]) open &= ~(1 << (2 * axis)); else if (at < p[axis]) open &= ~(2 << (2 * axis));
-      if (!open) return true;
+      if (!open) return 0;
     }
-    return false;
+    return open;
+  }
+
+  // Rain and snow (Snowfall::Image): drops fall at the wind's speed inside a ball round the camera and are drawn as flat
+  // shapes, without haze or light. Where each one is follows from the time alone, so a paused, sought or exported frame
+  // shows the same weather. w = the scene's weather entry. Returns triangles in the fx shader's layout.
+  // ponytail: a flake's drift is a steady sway of the stock ±5 m/s, not its random jumps.
+  const DROPS = 4096, FX_STRIDE = 9;
+  const hash01 = n => { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); };
+  let dropSeeds, dropVerts;
+  function weatherVerts(w, ms, cam, basis, near) {
+    const rain = w[2] === 2, R = rain ? 110 : 200, box = 2 * R, t = ms / 1000, fall = rain ? 2 : 1;
+    dropSeeds ||= Float32Array.from({ length: DROPS * 3 }, (_, i) => hash01(i + 1));
+    dropVerts ||= new Float32Array(DROPS * 12 * FX_STRIDE);
+    // The stock count is for the ball; drops are spread over the cube around it, which holds 6/π times as many.
+    const count = Math.min(DROPS, Math.round((rain ? 2048 : 1024) * w[3] * 6 / Math.PI));
+    const grey = rain ? 170 / 255 : 1, alpha = rain ? 0.55 : 1;
+    const { right, up, forward } = basis, [cx, cy, cz] = cam.pos;
+    const len = hypot3(w[4], w[5], 1), dir = [w[4] / len, w[5] / len, -1 / len];
+    const side = cross(forward, dir);
+    const out = dropVerts;
+    let o = 0;
+    const vert = (x, y, z) => {
+      out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = out[o + 4] = 0.5;
+      out[o + 5] = out[o + 6] = out[o + 7] = grey; out[o + 8] = alpha; o += FX_STRIDE;
+    };
+    for (let i = 0; i < count; i++) {
+      const a = dropSeeds[i * 3], b = dropSeeds[i * 3 + 1], c = dropSeeds[i * 3 + 2];
+      // Offset from the camera, wrapped into the cube; the drop itself stays put in the world as the camera moves.
+      let x = a * box + w[4] * fall * t - cx, y = b * box + w[5] * fall * t - cy, z = c * box + w[6] * fall * t - cz;
+      if (!rain) {
+        const f = 2 + a * 2, g = 5 / f;
+        x += g * Math.sin(f * t + b * 6.28); y += g * Math.sin(f * t + c * 6.28); z += g * Math.sin(f * t + a * 6.28);
+      }
+      x -= Math.floor((x + R) / box) * box; y -= Math.floor((y + R) / box) * box; z -= Math.floor((z + R) / box) * box;
+      const depth = x * forward[0] + y * forward[1] + z * forward[2];
+      if (depth < near || x * x + y * y + z * z > R * R) continue;
+      x += cx; y += cy; z += cz;
+      if (rain) {
+        // A kite 2.25 m long and 0.15 m wide, thin end up. Not the engine's: never thinner than a pixel of the game's
+        // 640 wide screen, as antialiasing at today's sizes fades the far ones out.
+        const half = Math.max(0.075, depth / 640);
+        const ex = x + dir[0] * 2, ey = y + dir[1] * 2, ez = z + dir[2] * 2;
+        for (const s of [-half, half]) {
+          vert(x, y, z);
+          vert(ex + side[0] * s, ey + side[1] * s, ez + side[2] * s);
+          vert(x + dir[0] * 2.25, y + dir[1] * 2.25, z + dir[2] * 2.25);
+        }
+        continue;
+      }
+      // Six points round the flake, 0.3 to 0.75 m: a star or a hexagon near by, one triangle beyond 150 m.
+      const m = 0.3 + 0.45 * i / count;
+      const p = (r, u) => vert(x + (right[0] * r * 0.86 + up[0] * u) * m, y + (right[1] * r * 0.86 + up[1] * u) * m, z + (right[2] * r * 0.86 + up[2] * u) * m);
+      p(0, 1); p(1, -0.5); p(-1, -0.5);
+      if (depth > 150) continue;
+      p(0, -1); p(-1, 0.5); p(1, 0.5);
+      if ((i & 3) === 0) continue;
+      p(0, 1); p(1, 0.5); p(1, -0.5);
+      p(0, 1); p(-1, 0.5); p(-1, -0.5);
+    }
+    return out.subarray(0, o);
   }
 
   // Optional "ANM1" block after a shape's batches (see TribesGameFiles.TryBuildAnimatedShapeBinary):
@@ -2137,7 +2197,7 @@
         if (!faces) continue;
         const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), dx = x - s.x, dy = y - s.y, dz = z - s.z;
         const p = [0, 3, 6].map(i => m[i] * dx + m[i + 1] * dy + m[i + 2] * dz);
-        if (p.every((c, i) => c > faces.min[i] - 1 && c < faces.max[i] + 1)) out.push({ tris: faces.tris, p });
+        if (p.every((c, i) => c > faces.min[i] - 1 && c < faces.max[i] + 1)) out.push({ tris: faces.tris, p, min: faces.min, max: faces.max });
       }
       return out;
     }
@@ -2145,7 +2205,22 @@
     // Deep inside a building, where the game nearly mutes rain and snow (InteriorShape::getWeatherDistance).
     // ponytail: the game asks the building's BSP leaf whether it can see out; here the six straight lines out do.
     indoors(scene, ms, x, y, z) {
-      return this._buildingsAt(scene, ms, x, y, z).some(b => enclosed(b.tris, b.p));
+      return this._buildingsAt(scene, ms, x, y, z).some(b => !openSides(b.tris, b.p));
+    }
+
+    // How far from the camera rain and snow start (Snowfall::processQuery): 2 m, but inside a building only past its
+    // edge on the open sides, and not at all (Infinity) where it is closed in.
+    _weatherNear(scene, ms, pos) {
+      let near = 2;
+      for (const { tris, p, min, max } of this._buildingsAt(scene, ms, ...pos)) {
+        const open = openSides(tris, p);
+        if (!open) return Infinity;
+        for (let a = 0; a < 3; a++) {
+          if (open >> (2 * a) & 1) near = Math.max(near, max[a] - p[a]);
+          if (open >> (2 * a) & 2) near = Math.max(near, p[a] - min[a]);
+        }
+      }
+      return near;
     }
 
     // Surface type (ts_material.h) of the floor or ground right under a foot at (x, y, z); 0 (soft) when unknown.
@@ -3316,6 +3391,12 @@
 
         // Flush Tribes billboards, explosions, shockwaves, smoke puffs, and volumetric beams
         this._flushFx(cam, basis, sx, sy, fogStart, fogEnd);
+        const falling = (scene.weather || []).find(w => w[0] <= ms && ms < w[1]);
+        const near = falling ? this._weatherNear(scene, ms, cam.pos) : Infinity;
+        if (near < 200) {
+          this._fxAlpha.set(this.gpu.whiteTex, weatherVerts(falling, ms, cam, basis, near));
+          this._flushFx(cam, basis, sx, sy, 1e6, 2e6); // no haze on it
+        }
 
         // 3. Untextured effects / fallback ground grid (only when no real terrain loaded)
         const needFallbackGround = !this._terrainGpu;
@@ -3374,5 +3455,5 @@
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
   ReplayRenderer3D.stripWaveTag = stripWaveTag;
-  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces };
+  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts };
 })(globalThis);
