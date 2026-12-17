@@ -60,12 +60,13 @@ if (rooms !== 'true,false,false,false') fail('indoors: ' + rooms);
 const flat = (x, y, z) => [[x, y], [x + 8, y], [x + 8, y + 8], [x, y + 8]].flatMap(([a, b]) => [a, b, z, 0, 0, 1, 0, 0, 0]);
 const squares = []; for (let x = 0; x < 64; x += 8) for (let y = 0; y < 64; y += 8) squares.push(...flat(x, y, x === 32 && y >= 40 ? 9 : 0));
 const R = g.ReplayRenderer3D.prototype;
-const field = { _interiors: new Map(), _terrainGpu: { cells: [[0, 0]], ground: terrainGround([{ surface: 0, verts: new Float32Array(squares) }]) },
+let statics = [];
+const field = { _interiors: new Map(), _shapes: new Map(), _terrainGpu: { cells: [[0, 0]], ground: terrainGround([{ surface: 0, verts: new Float32Array(squares) }]) },
   _armorMesh: () => null, sightBlocked: R.sightBlocked };
 const man = (clientId, team, x, y, damage = 0) => ({ ghost: clientId, clientId, team, x, y, z: 0, yaw: 0, name: 'p' + clientId, shape: 'larmor.dts', damage });
 const men = [man(2048, 0, 4, 20), man(2049, 1, 60, 20, 0.4), man(2050, 1, 40, 12), man(2051, 0, 60, 60), man(2084, 0, 50, 30)];
 if (g.ReplayRenderer3D.debug.samplePlayer({ samples: [[0, 1, 2, 3, 0, 0, 0, 0, 0], [900, 1, 2, 3, 0, 0, 0, 0, 0]], damage: [[300, 0.4], [600, 0.7]] }, 500).damage !== 0.4) fail('damage at a time');
-const demoOf = sensed => ({ info: {}, scene: { statics: [], teamNames: ['a', 'b'], sensed } });
+const demoOf = sensed => ({ info: {}, scene: { statics, teamNames: ['a', 'b'], sensed } });
 const look1 = (over, sensed = [[0, 1 | 2 | 8, 16, 0, 0]], ms = 10) => {
   const cam = { pos: [4, 20, 1.8], firstPerson: true, isRecorderPov: true, hideGhost: 2048, vehicleGhost: -1, focus: men[0], ...over };
   const project = p => { const z = p[0] - 4; return z > 0.35 ? [320 - (p[1] - 20) / z * 320, 240 - (p[2] - 1.8) / z * 320, z] : null; };
@@ -76,6 +77,19 @@ if (look1({}) !== '2049e,2084f|p2049 0.4') fail('markers: ' + look1({}));
 if (look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]) !== '|') fail('sensor contact lost: ' + look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]));
 if (look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]], 1) !== '2049e|p2049 0.4') fail('sensor contact before a seek back');
 if (look1({ firstPerson: false }) !== '|' || look1({ observer: true }) !== '|') fail('markers outside first person');
+// What stands in front of 2049: a screen facing the viewer hides them, unless it is seen from behind, lets things
+// through, is destroyed or (a door) has gone up. An item counts as its whole box. The viewer's own vehicle does not.
+const screen = interiorFaces([{ surface: 0, verts: new Float32Array([[0, -2, 0], [0, -2, 4], [0, 2, 4], [0, 2, 0]].flatMap(p => [...p, -1, 0, 0, 0, 0, 0])), indices: [0, 1, 2, 0, 2, 3] }]);
+field._shapes.set('screen', { faces: screen });
+const put = over => ({ kind: 'Static', shape: 'screen', x: 30, y: 20, z: 0, rotZ: 0, startMs: 0, endMs: 9000, ...over });
+const hides = (over, ms = 10) => { statics = [put(over)]; const seen = look1({}, undefined, ms); statics = []; return seen === '2084f|'; };
+const blocked = { plain: hides({}), behind: hides({ rotZ: Math.PI }), open: hides({ solid: false }), item: hides({ kind: 'Item', rotZ: Math.PI }),
+  before: hides({ damage: [[0, 0.2, 0], [5, 1, 2]] }, 1), destroyed: hides({ damage: [[0, 0.2, 0], [5, 1, 2]] }),
+  shut: hides({ moves: [[0, 30, 20, 0, 0, 0, 0, 0, 0], [900, 30, 20, 8, 0, 0, 0, 0, 0]] }), up: hides({ moves: [[0, 30, 20, 0, 0, 0, 0, 0, 0], [5, 30, 20, 8, 0, 0, 0, 0, 0]] }) };
+if (Object.keys(blocked).filter(k => blocked[k]).join() !== 'plain,item,before,shut') fail('hidden by: ' + JSON.stringify(blocked));
+field.lastVehicles = [{ ghost: 7, shape: 'screen', x: 30, y: 20, z: 0 }];
+if (look1({}) !== '2084f|' || look1({ vehicleGhost: 7 }) !== '2049e,2084f|p2049 0.4') fail('vehicle in the way');
+field.lastVehicles = [];
 // Rain: the same drops for the same moment whatever came before, spread over the ball, none nearer than asked, half as
 // many at half strength; a drop falls at twice the wind's speed.
 const { weatherVerts } = g.ReplayRenderer3D.debug;

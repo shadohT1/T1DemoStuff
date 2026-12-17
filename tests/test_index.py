@@ -585,7 +585,7 @@ class IndexTest(unittest.TestCase):
     def test_door_on_its_path(self):
         # A door sends no position, only its path and how far along it is. Seen closed at 1 s; at 2 s it is halfway to the
         # next waypoint and fading out, at 2.2 s there; at 3 s it fades in from where the fade out had got to.
-        def door(new=False, waypoint=None, fade=None, path=False):
+        def door(new=False, waypoint=None, fade=None, path=False, destroyed=False):
             w = BitWriter()
             w.u(0, 2); w.flag(path)  # no rates; events
             if path:
@@ -604,7 +604,9 @@ class IndexTest(unittest.TestCase):
             w.flag(False); w.flag(False); w.flag(False)  # base, shield, threads
             w.flag(fade is not None)
             if fade is not None: w.flag(fade)
-            for _ in range(3): w.flag(False)  # place, damage, target
+            w.flag(False); w.flag(destroyed)  # place, damage
+            if destroyed: w.flag(False); w.flag(False); w.u(63, 6)
+            w.flag(False)  # target
             if new: w.u(0, 2)
             w.flag(new)
             if new: w.u(5, 8)
@@ -615,7 +617,7 @@ class IndexTest(unittest.TestCase):
             return w.to_bytes()
         recording = bytearray(struct.pack("<II", 2048, 2049))
         for ms, packet in ((1000, door(True, (0, 0), path=True)), (1500, door()), (2000, door(False, (0, 1), False)),
-                           (2200, door(False, (1, 0), False)), (3000, door(fade=True))):
+                           (2200, door(False, (1, 0), False)), (3000, door(fade=True, destroyed=True))):
             recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
         recording.extend(struct.pack("<I", 0xffffffff))
         result = run_index(recording)
@@ -625,6 +627,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(fixtures[0]["Moves"], [
             [1000, 10, 20, 5, 0, 0, 0, 0, 0], [2000, 10, 20, 7, 0, 0, 0.5, 1, 2000],
             [2200, 10, 20, 9, 0, 0, 1, 1, 2000], [3000, 10, 20, 9, 0, 0, 1, 2, 1500]])
+        self.assertEqual((fixtures[0]["Damage"], fixtures[0]["Solid"]), ([[1000, 0, 0], [3000, 1, 2]], True))
 
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)

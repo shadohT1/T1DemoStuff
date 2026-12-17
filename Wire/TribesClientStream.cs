@@ -15,7 +15,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public float X, Y, Z;
         public float RotX, RotY, RotZ;
         public float VX, VY, VZ;   // Item/Mine velocity (zero at rest)
-        public bool AtRest;
+        public bool AtRest, Collides; // Item: stops what hits it
         public string Name;
 
         public TribesSkyData Sky;

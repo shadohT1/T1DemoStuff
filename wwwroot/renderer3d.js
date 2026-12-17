@@ -490,12 +490,45 @@
     return u < 0 || w < 0 || u + w > 1 ? NaN : u * t[axis] + w * t[3 + axis] + (1 - u - w) * t[6 + axis];
   }
 
-  // Whether the segment from a to b passes through a face.
-  function crossesFace(t, a, d) {
+  // A shape's faces as it stands at rest: its vertices are kept per part, in that part's own place.
+  function shapeFaces(batches, anim) {
+    return interiorFaces(batches.map(b => {
+      if (!anim || !b.parts) return b;
+      const verts = b.verts.slice();
+      for (let i = 0; i < b.parts.length; i++) {
+        const m = b.parts[i] * 12, v = i * 9, [x, y, z] = [verts[v], verts[v + 1], verts[v + 2]];
+        for (let k = 0; k < 3; k++) verts[v + k] = anim.rest[m + k * 4] * x + anim.rest[m + k * 4 + 1] * y + anim.rest[m + k * 4 + 2] * z + anim.rest[m + k * 4 + 3];
+      }
+      return { ...b, verts };
+    }));
+  }
+
+  // Whether the segment from a along d meets faces standing at pos. how: 'front' for their front sides alone, as the game
+  // tests a shape (CelAnimMesh::collideLine), 'box' for just their box, as it tests an item.
+  function meetsFaces(faces, pos, rot, a, d, how = '') {
+    const { min, max, tris } = faces;
+    const near = faces.reach ??= Math.hypot(...min.map((c, i) => Math.max(Math.abs(c), Math.abs(max[i]))));
+    const ax = a[0] - pos[0], ay = a[1] - pos[1], az = a[2] - pos[2];
+    const f = clamp(-(ax * d[0] + ay * d[1] + az * d[2]) / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1), 0, 1);
+    if (!(hypot3(ax + d[0] * f, ay + d[1] * f, az + d[2] * f) <= near)) return false;
+    const m = tribesEulerMat3(...rot);
+    const local = v => [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
+    const p = local([ax, ay, az]), q = local(d);
+    let t0 = 0, t1 = 1; // the part of the segment inside the box
+    for (let k = 0; k < 3; k++) {
+      const lo = (min[k] - p[k]) / q[k], hi = (max[k] - p[k]) / q[k];
+      if (q[k]) { t0 = Math.max(t0, Math.min(lo, hi)); t1 = Math.min(t1, Math.max(lo, hi)); }
+      else if (p[k] < min[k] || p[k] > max[k]) t1 = -1;
+    }
+    return t0 <= t1 && (how === 'box' || tris.some(t => crossesFace(t, p, q, how === 'front')));
+  }
+
+  // Whether the segment from a to a + d passes through a face (front: from its front side).
+  function crossesFace(t, a, d, front = false) {
     const e1x = t[3] - t[0], e1y = t[4] - t[1], e1z = t[5] - t[2], e2x = t[6] - t[0], e2y = t[7] - t[1], e2z = t[8] - t[2];
     const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x;
     const det = e1x * px + e1y * py + e1z * pz;
-    if (Math.abs(det) < 1e-9) return false;
+    if (front ? det < 1e-9 : Math.abs(det) < 1e-9) return false;
     const sx = a[0] - t[0], sy = a[1] - t[1], sz = a[2] - t[2], u = (sx * px + sy * py + sz * pz) / det;
     if (u < 0 || u > 1) return false;
     const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
@@ -1743,7 +1776,7 @@
             const uploaded = this._uploadBatches(batches);
             uploaded.anim = anim; // rigid DTS parts + sequences (null for static shapes)
             uploaded.morph = morph; // cel-animated mesh frames (jet flames)
-            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph });
+            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph, faces: shapeFaces(batches, anim) });
             this.assetStats.shapes = [...this._shapes.values()].filter(Boolean).length;
             for (const b of uploaded) {
               this._queueTexture(b.texName, '', apiKey, token, onUpdate);
@@ -2334,9 +2367,10 @@
       return near;
     }
 
-    // Whether terrain or a building stands between two points.
-    // ponytail: the game's line of sight also stops at doors, vehicles, items and station or generator shapes.
-    sightBlocked(scene, ms, a, b) {
+    // Whether terrain, a building, a fixture or a vehicle stands between two points (SimContainer::findLOS). Not the
+    // fixture one looks at (target), nor the vehicles told apart by own.
+    // ponytail: shapes are tested as they stand at rest, not with a turret's barrel turned or a station at work.
+    sightBlocked(scene, ms, a, b, own = () => false, target = null) {
       const d = sub(b, a), g = this._terrainGpu?.ground;
       if (g) {
         const [ox, oy] = this._terrainGpu.cells[0], tile = this._terrainGpu.tile;
@@ -2352,20 +2386,24 @@
           if (a[2] + d[2] * f < (H[h] * (1 - u) + H[h + 1] * u) * (1 - v) + (H[h + 3] * (1 - u) + H[h + 2] * u) * v) return true;
         }
       }
+      const shapeOf = name => { const k = (name || '').toLowerCase(); return this._shapes.get(k) || this._shapes.get(k + '.dts'); };
       for (const s of scene.statics || []) {
-        if (s.kind !== 'Interior' || ms < s.startMs || ms > s.endMs) continue;
-        const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
-        if (!faces) continue;
-        const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0);
-        const local = v => [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
-        const p = local(sub(a, [s.x, s.y, s.z])), q = local(d);
-        let t0 = 0, t1 = 1; // the part of the segment inside the building's box
-        for (let k = 0; k < 3; k++) {
-          const lo = (faces.min[k] - p[k]) / q[k], hi = (faces.max[k] - p[k]) / q[k];
-          if (q[k]) { t0 = Math.max(t0, Math.min(lo, hi)); t1 = Math.min(t1, Math.max(lo, hi)); }
-          else if (p[k] < faces.min[k] || p[k] > faces.max[k]) t1 = -1;
+        if (s === target || s.solid === false || ms < s.startMs || ms > s.endMs) continue;
+        if (s.kind === 'Interior') {
+          const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
+          if (faces && meetsFaces(faces, [s.x, s.y, s.z], [s.rotX || 0, s.rotY || 0, s.rotZ || 0], a, d)) return true;
+          continue;
         }
-        if (t0 <= t1 && faces.tris.some(t => crossesFace(t, p, q))) return true;
+        const mesh = shapeOf(s.shape);
+        if (!mesh?.faces) continue;
+        // A destroyed one stops nothing, unless its shape has a wreck to show (StaticBase::onSimCollisionImageQuery).
+        if (s.damage?.length && s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][2] === 2 && !mesh.anim?.sequences.has('visibility')) continue;
+        const { pos, rot } = staticPlace(s, ms);
+        if (meetsFaces(mesh.faces, pos, rot, a, d, s.kind === 'Item' ? 'box' : 'front')) return true;
+      }
+      for (const v of this.lastVehicles || []) {
+        const faces = !own(v) && shapeOf(v.shape)?.faces;
+        if (faces && meetsFaces(faces, [v.x, v.y, v.z], [v.rotX || 0, v.rotY || 0, v.rotZ || 0], a, d, 'front')) return true;
       }
       return false;
     }
@@ -2395,7 +2433,9 @@
         if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH) continue;
         // ponytail: the stock armors' collision boxes, by armor size; a mod's own sizes are not in the scene.
         const [w, h] = /^h/i.test(p.shape) ? [1.6, 2.6] : /^m/i.test(p.shape) ? [1.4, 2.4] : [1, 2.3];
-        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h])) continue;
+        // ponytail: the viewer has a rider at the middle of the vehicle, not in the seat, so that vehicle never hides them.
+        const own = v => v.ghost === cam.vehicleGhost || (p.mounted && hypot3(v.x - p.x, v.y - p.y, v.z - p.z) < 1);
+        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h], own)) continue;
         out.tags.push({ p, scr, friend: teams && p.team === team });
         const px = sx * cssW * 0.5 / scr[2] / S, half = w * px / 2;
         const dx = Math.abs(scr[0] - cssW * 0.5) / S, dy = (cssH * 0.5 - scr[1]) / S;
@@ -3134,6 +3174,7 @@
         }
       }
       this.lastPlayers = players;
+      this.lastVehicles = vehicles;
       this.lastMovers = [...players, ...vehicles, ...projectiles]; // what a looping sound can follow
       const ctrl = sampleControl(scene.controls, ms);
       const cam = this._resolveCamera(demo, ms, players, vehicles, ctrl);

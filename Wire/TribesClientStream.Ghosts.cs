@@ -185,7 +185,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 DatFile(f, g, group);
                 if (f.Flag("sensor")) f.U("key", 7);
                 if (f.Flag("thrower")) f.U("ghost", 10);
-                f.Flag("rotate"); f.Flag("collide");
+                f.Flag("rotate"); g.Collides = f.Flag("collide");
             }
             if (f.Flag("rot")) g.SetRotation(0, 0, f.UF("z", 8) * TwoPi);
             if (f.Flag("pos")) Pos(f, g);

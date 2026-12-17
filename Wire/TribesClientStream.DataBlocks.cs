@@ -133,7 +133,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     break;
                 }
                 case 4:
-                    if (StaticBaseData(f)) NoCollision.Add((group, block));
+                    StaticBaseData(f, group, block);
                     break;
                 case 5:
                     Items[block] = ItemData(f);
@@ -166,14 +166,14 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (VersionMinor >= 2) f.U("v12", 8);
                     break;
                 case 7:
-                    StaticBaseData(f);
+                    StaticBaseData(f, group, block);
                     f.Flag("displace"); f.Flag("blockFwd"); f.Flag("blockBack");
                     // Stock slots: start, stop, run (a loop), blocked (door1/door2, elevator1/elevator2 + generator hum).
                     MoverSounds[block] = new[] { f.Block("sfx0", GSound), f.Block("sfx1", GSound), f.Block("sfx2", GSound), f.Block("sfx3", GSound) };
                     MoverSpeeds[block] = f.F("speed");
                     break;
                 case 8:
-                    SensorData(f);
+                    SensorData(f, group, block);
                     break;
                 case 9:
                     VehicleData(f, group, block);
@@ -202,7 +202,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     GameBaseData(f); f.S("fileName");
                     break;
                 case 19:
-                    SensorData(f);
+                    SensorData(f, group, block);
                     f.I("projType"); f.I("projData"); f.F("gunRange"); f.F("speed"); f.F("speedModifier"); f.F("fov");
                     // Stock slots: fire, activate (turretOn), deactivate (turretOff), turn (turretTurn).
                     TurretSounds[block] = new[] { f.Block("sfx0", GSound), f.Block("sfx1", GSound), f.Block("sfx2", GSound), f.Block("sfx3", GSound) };
@@ -308,19 +308,19 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             return maxEnergy;
         }
 
-        bool StaticBaseData(Fields f)
+        void StaticBaseData(Fields f, int group, int block)
         {
             ShapeBaseData(f);
             _ambientSound = f.Block("ambient", GSound); f.Flag("translucent");
-            return f.Flag("noCollision");
+            if (f.Flag("noCollision")) NoCollision.Add((group, block));
         }
 
         public readonly System.Collections.Generic.HashSet<(int Group, int Block)> NoCollision =
             new System.Collections.Generic.HashSet<(int, int)>();
 
-        void SensorData(Fields f)
+        void SensorData(Fields f, int group, int block)
         {
-            StaticBaseData(f);
+            StaticBaseData(f, group, block);
             f.I("range"); f.I("doppler"); f.Flag("supression"); f.Flag("pinger");
         }
 
@@ -356,7 +356,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
 
         void VehicleData(Fields f, int group, int block)
         {
-            StaticBaseData(f);
+            StaticBaseData(f, group, block);
             f.F("mass"); f.F("drag"); f.F("density"); f.F("maxSpeed"); f.F("minSpeed"); f.B("visibleDriver"); f.I("driverPose");
             var sfx = new int[6];
             for (int i = 0; i < 6; i++) sfx[i] = f.Block("sfx" + i, GSound);
