@@ -54,17 +54,46 @@ const out = audio.collectExportCues([{ item: demo, start: 4, end: 7 }], () => ca
 const mg = out.audioCues.find(c => c.file === 'machinegun.wav');
 if (!mg || mg.t !== 0 || mg.dur !== 3) fail('export loop cue: ' + JSON.stringify(mg));
 if (out.audioCues.filter(c => c.file === 'inv_activate.wav').length !== 1) fail('export one-shot shape cue');
-// A disc launcher's hum (heard to 40 m) follows its player and fades out as it walks off from 0 to 60 m in 3 s; in the
+// Tribes fades evenly in decibels from the sound's min to -100 dB at its max distance: a weapon switch (5 to 40 m) is
+// silent at 60 m and an explosion (8 to 500 m) is far down but there at 100 m. Rain (max 0) is heard anywhere.
+const field = { soundFiles: ['pku_weap.wav', 'explo3.wav', 'rain.wav'], soundRanges: [[5, 40], [8, 500], [0, 0]], soundLoops: [[0, 9000, 2, -1, 0, 0, 0, 0.5]],
+  sounds: [[1000, 0, 1, 60, 0, 0, 0.7], [1000, 1, 1, 100, 0, 0, 0.9], [2000, 0, 1, 4, 0, 0, 0.7]] };
+const field1 = audio._dueCues(field, 500, 1000, cam);
+if (field1.length !== 1 || field1[0].name !== 'explo3.wav' || Math.abs(field1[0].gain - 0.9 * 10 ** (-5 * 92 / 492)) > 1e-6) fail('one-shots by distance: ' + JSON.stringify(field1));
+if (audio._dueCues(field, 1500, 2000, cam)[0]?.gain !== 0.7) fail('within min distance a sound is at full loudness');
+audio.buffers.set('rain.wav', { name: 'rain.wav' });
+audio.step({ scene: field }, 2.9, 3, { pos: [900, 0, 0] });
+audio.updateLoops({ scene: field }, { pos: [900, 0, 0] }, [], true);
+if (audio._voices.get('L0')?.gain.gain.value !== 0.5) fail('rain far from the origin');
+// Deep indoors rain drops 35 dB, live and in an export that walks in from the rain at 1.5 s; the voice carries on.
+audio.indoors = (scene, ms, x) => x < 800;
+audio.updateLoops({ scene: field }, { pos: [0, 0, 0] }, [], true);
+const muted = audio._voices.get('L0')?.gain.gain.value;
+const shower = audio.collectExportCues([{ item: { scene: field }, start: 1, end: 2 }], (item, sec) => ({ pos: [sec < 1.5 ? 900 : 0, 0, 0] })).audioCues.filter(c => c.file === 'rain.wav');
+if (!(muted > 0 && muted < 0.01)) fail('rain indoors: ' + muted);
+if (shower.length !== 2 || shower[0].gain !== 0.5 || shower[1].gain2 > 0.01 || Math.abs(shower[0].dur + shower[1].dur - 0.5) > 1e-9) fail('exported rain: ' + JSON.stringify(shower));
+audio.indoors = null;
+// Third person listens from the player's eye, not the camera 10 m behind.
+if (audio._dueCues(field, 1500, 2000, { pos: [-10, 0, 0], ear: [0, 0, 0] })[0]?.gain !== 0.7) fail('listener in third person');
+// A footstep plays the sound of the surface under it; unknown ground keeps the cue's own.
+const steps = { soundFiles: ['soft.wav', 'snow.wav'], soundRanges: [[2, 30], [2, 30]], sounds: [[1000, 0, 1, 1, 0, 0, 0.3, 0]], footSounds: [[0, 0, 0, 0, 0, 0, 0, 0, 1]] };
+for (const [type, want] of [[8, 'snow.wav'], [0, 'soft.wav'], [14, 'soft.wav']]) {
+  audio.surfaceAt = () => type;
+  const got = audio._dueCues(steps, 500, 1000, cam)[0]?.name;
+  const exported = audio.collectExportCues([{ item: { scene: steps }, start: 0, end: 2 }], () => cam).audioCues[0]?.file;
+  if (got !== want || exported !== want) fail('footstep on surface ' + type + ': ' + got + ', exported ' + exported);
+}
+// A disc launcher's hum (heard from 2 to 40 m) follows its player and fades out as it walks off at 4 m/s; in the
 // export it is pieces that carry on through the sound, each one starting at the loudness the last one ended on.
-const hum = { scene: { soundFiles: ['discloop.wav'], sounds: [], soundLoops: [[1000, 9000, 0, 7, 0, 0, 0, 0.45, 40]] } };
-const walker = sec => [{ ghost: 7, x: (sec - 4) * 20, y: 0, z: -1.4, jetting: false }];
+const hum = { scene: { soundFiles: ['discloop.wav'], sounds: [], soundRanges: [[2, 40]], soundLoops: [[1000, 9000, 0, 7, 0, 0, 0, 0.45]] } };
+const walker = sec => [{ ghost: 7, x: (sec - 4) * 4, y: 0, z: -1.4, jetting: false }];
 const heard = sec => {
   audio.step(hum, sec - 0.01, sec, cam);
   audio.buffers.set('discloop.wav', { name: 'discloop.wav' });
   audio.updateLoops(hum, cam, walker(sec), true);
   return audio._voices.get('L0')?.gain.gain.value || 0;
 };
-if (!(heard(4) > 0.44 && heard(5) > 0.1 && heard(5) < 0.12 && heard(6.5) === 0)) fail('hum by distance: ' + [4, 5, 6.5].map(heard));
+if (!(heard(4) > 0.44 && heard(5) > 0.24 && heard(5) < 0.25 && heard(8.5) === 0)) fail('hum by distance: ' + [4, 5, 8.5].map(heard));
 const pieces = audio.collectExportCues([{ item: hum, start: 4, end: 7 }], (item, sec) => ({ ...cam, movers: walker(sec) })).audioCues;
 if (pieces.length < 6 || pieces[0].off !== 3) fail('hum pieces: ' + JSON.stringify(pieces));
 for (let i = 1; i < pieces.length; i++)

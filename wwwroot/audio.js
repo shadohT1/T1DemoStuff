@@ -13,15 +13,23 @@
     return lo;
   }
 
-  // range: the distance at which the sound is gone (its Tribes profile's maxDistance); 0 uses the viewer's long curve.
-  function spatialize(cue, cam, range = 0) {
+  // The engine's fade (SoundBuffer::commit3D, software 3D, the only mode its options leave on): none up to the
+  // sound's min distance, then evenly in decibels to -100 dB at its max distance, where it stops.
+  const fade = (dist, [min, max]) => dist >= max ? 0 : dist <= min ? 1 : 10 ** (-5 * (dist - min) / (max - min));
+  const DEFAULT_RANGE = [30, 300]; // the engine's, for a sound profile that names none
+  const rangeOf = (scene, fileId) => scene.soundRanges?.[fileId] || DEFAULT_RANGE;
+
+  // range: the sound's [min, max] distances; max 0 is a sound that is not placed in the world (rain, menu sounds).
+  function spatialize(cue, cam, range = DEFAULT_RANGE) {
     const kind = cue[2] | 0;
     const baseGain = cue[6] ?? 0.8;
-    if (kind !== 1 || !cam?.pos) return { gain: baseGain, pan: 0 };
-    const dx = cue[3] - cam.pos[0], dy = cue[4] - cam.pos[1], dz = cue[5] - cam.pos[2];
+    if (kind !== 1 || !cam?.pos || !range[1]) return { gain: baseGain, pan: 0 };
+    // The game listens from the eye of the player it follows, in third person too, not from the chase camera.
+    const ear = cam.ear || cam.pos;
+    const dx = cue[3] - ear[0], dy = cue[4] - ear[1], dz = cue[5] - ear[2];
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist > (range || 280)) return { gain: 0, pan: 0 };
-    const att = range ? (1 - dist / range) ** 2 : 1 / (1 + Math.pow(dist / 45, 1.45));
+    const att = fade(dist, range);
+    if (!att) return { gain: 0, pan: 0 };
     let pan = 0;
     if (dist > 1) {
       const yaw = cam.yaw || 0;
@@ -39,6 +47,13 @@
     // A player's loops come from its weapon or pack; a vehicle or projectile's from itself.
     return spatialize([0, 0, 1, p ? p.x : x, p ? p.y : y, p ? p.z + (p.jetting === undefined ? 0 : 1.4) : z, gain], cam, range);
   }
+  // A footstep's file depends on what is under it (cue[7]: its row in scene.footSounds), known once the map is loaded.
+  function cueFile(scene, cue, surfaceAt) {
+    const row = cue[7] === undefined ? null : scene.footSounds?.[cue[7]];
+    const id = row && surfaceAt ? row[surfaceAt(scene, cue[0], cue[3], cue[4], cue[5])] ?? -1 : -1;
+    return id >= 0 ? id : cue[1] | 0;
+  }
+  const INDOOR_WEATHER = 10 ** (-35 / 20); // Snowfall::setRendering: rain and snow drop 35 dB deep indoors
   const ghostMap = movers => new Map((movers || []).map(p => [p.ghost, p]));
 
   class ReplayAudioEngine {
@@ -57,6 +72,8 @@
       this._voiceDemo = null;
       this._late = [];          // one-shots that waited for their buffer to load
       this.sequenceName = null; // (shape, dtsSequence) -> sequence name, set from the 3D renderer
+      this.surfaceAt = null;    // (scene, ms, x, y, z) -> surface type underfoot, set from the 3D renderer
+      this.indoors = null;      // (scene, ms, x, y, z) -> deep inside a building, set from the 3D renderer
       this._t = 0;              // playback time (s) of the last step
     }
 
@@ -67,7 +84,7 @@
       const name = set && this.sequenceName ? this.sequenceName(set.shape, run[4] | 0) : null;
       const i = name ? set.sequences.indexOf(name) : -1;
       if (i < 0 || set.files[i] < 0) return null;
-      return { file: scene.soundFiles[set.files[i]], loop: !!set.loops[i] };
+      return { file: scene.soundFiles[set.files[i]], loop: !!set.loops[i], range: rangeOf(scene, set.files[i]) };
     }
 
     // Looping sounds playing at ms: [file, followGhost, x, y, z, gain, key, range].
@@ -77,16 +94,21 @@
       const loops = scene.soundLoops || [];
       for (let i = 0; i < loops.length && loops[i][0] <= ms; i++) {
         const l = loops[i];
-        if (ms < l[1]) out.push([scene.soundFiles[l[2] | 0], l[3] | 0, l[4], l[5], l[6], l[7], 'L' + i, l[8] || 0]);
+        if (ms < l[1]) out.push([scene.soundFiles[l[2] | 0], l[3] | 0, l[4], l[5], l[6], l[7], 'L' + i, rangeOf(scene, l[2] | 0)]);
       }
       const runs = scene.shapeSounds || [];
       for (let i = 0; i < runs.length && runs[i][0] <= ms; i++) {
         const r = runs[i];
         if (ms >= r[1]) continue;
         const snd = this._shapeRunSound(scene, r);
-        if (snd?.loop) out.push([snd.file, -1, r[6], r[7], r[8], 0.6, 'S' + i]);
+        if (snd?.loop) out.push([snd.file, -1, r[6], r[7], r[8], 0.6, 'S' + i, snd.range]);
       }
       return out;
+    }
+
+    // Rain and snow are the only loops that are not placed in the world (max distance 0).
+    _weather(scene, ms, cam, range) {
+      return !range[1] && cam?.pos && this.indoors?.(scene, ms, ...(cam.ear || cam.pos)) ? INDOOR_WEATHER : 1;
     }
 
     _play(buf, gain, pan, speed) {
@@ -126,7 +148,9 @@
         const byGhost = ghostMap(players);
         for (const [file, follow, x, y, z, gain, key, range] of this._activeLoops(scene, this._t * 1000)) {
           const s = mixLoop(follow, x, y, z, gain, range, cam, byGhost);
-          if (s.gain >= 0.02) want.push({ key, file, gain: s.gain, pan: s.pan });
+          // Weather fades over a second or so at a doorway, and keeps its place while it is muted.
+          if (!range[1]) want.push({ key, file, gain: s.gain * this._weather(scene, this._t * 1000, cam, range), pan: 0, ease: 0.4 });
+          else if (s.gain >= 0.02) want.push({ key, file, gain: s.gain, pan: s.pan, ease: 0.035 });
         }
       }
       want.sort((a, b) => b.gain - a.gain);
@@ -154,7 +178,7 @@
         }
         keep.add(w.key);
         v.src.playbackRate.setTargetAtTime(clamp(speed, 0.5, 2.0), now, 0.05);
-        v.gain.gain.setTargetAtTime(clamp(w.gain, 0, 1), now, 0.035);
+        v.gain.gain.setTargetAtTime(clamp(w.gain, 0, 1), now, w.ease);
         if (v.pan) v.pan.pan.setTargetAtTime(w.pan, now, 0.035);
       }
       for (const [k, v] of this._voices) if (!keep.has(k)) { this._stopVoice(v, true); this._voices.delete(k); }
@@ -242,10 +266,10 @@
         return;
       }
       this._updateSceneLoops(demo, cam, players, speed);
-      this._updateJet(cam, players, speed);
+      this._updateJet(demo, cam, players, speed);
     }
 
-    _updateJet(cam, players, speed) {
+    _updateJet(demo, cam, players, speed) {
       if (!players || !players.length || !cam?.pos) {
         if (this._jetLoop) this._jetLoop.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.045);
         return;
@@ -253,6 +277,8 @@
       let bestGain = 0, bestPan = 0, bestHeavy = false;
       const yaw = cam.yaw || 0;
       const rx = Math.cos(yaw), ry = Math.sin(yaw);
+      const ear = cam.ear || cam.pos, files = demo?.scene?.soundFiles || [];
+      const range = rangeOf(demo?.scene || {}, files.findIndex(f => /thrust\.wav$/i.test(f)));
       for (const p of players) {
         if (!p.jetting || p.dead || p.mounted) continue;
         let g = 0, pan = 0;
@@ -260,10 +286,10 @@
           g = 0.42;
           pan = 0;
         } else {
-          const dx = p.x - cam.pos[0], dy = p.y - cam.pos[1], dz = p.z - cam.pos[2];
+          const dx = p.x - ear[0], dy = p.y - ear[1], dz = p.z - ear[2];
           const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist > 70) continue;
-          g = 0.42 / (1 + Math.pow(dist / 22, 1.6));
+          g = 0.42 * fade(dist, range);
+          if (!g) continue;
           if (dist > 1) pan = clamp((dx * rx + dy * ry) / dist, -0.95, 0.95);
         }
         if (g > bestGain) {
@@ -327,9 +353,10 @@
       const due = [];
       const sounds = scene.sounds || [];
       for (let i = cueStartIndex(sounds, prevMs); i < sounds.length && sounds[i][0] <= endMs; i++) {
-        const name = scene.soundFiles[sounds[i][1] | 0];
-        const { gain, pan } = spatialize(sounds[i], cam);
-        if (name && gain >= 0.025) due.push({ ms: sounds[i][0], name, gain, pan });
+        const { gain, pan } = spatialize(sounds[i], cam, rangeOf(scene, sounds[i][1] | 0));
+        if (gain < 0.025) continue;
+        const name = scene.soundFiles[cueFile(scene, sounds[i], this.surfaceAt)];
+        if (name) due.push({ ms: sounds[i][0], name, gain, pan });
       }
       const runs = scene.shapeSounds || [];
       for (let i = cueStartIndex(runs, prevMs); i < runs.length && runs[i][0] <= endMs; i++) {
@@ -337,7 +364,7 @@
         if (!r[9]) continue;
         const snd = this._shapeRunSound(scene, r);
         if (!snd || snd.loop) continue;
-        const { gain, pan } = spatialize([0, 0, 1, r[6], r[7], r[8], 0.8], cam);
+        const { gain, pan } = spatialize([0, 0, 1, r[6], r[7], r[8], 0.8], cam, snd.range);
         if (gain >= 0.025) due.push({ ms: r[0], name: snd.file, gain, pan });
       }
       return due;
@@ -380,13 +407,13 @@
           const endMs = seg.end * 1000;
           for (let i = startIdx; i < sounds.length && sounds[i][0] <= endMs; i++) {
             const cue = sounds[i];
-            const name = files[cue[1] | 0];
-            if (!name) continue;
             const cueSec = cue[0] / 1000;
             if (cueSec < seg.start) continue;
             const cam = camFor ? camFor(seg.item, cueSec) : null;
-            const { gain, pan } = spatialize(cue, cam);
+            const { gain, pan } = spatialize(cue, cam, rangeOf(seg.item.scene, cue[1] | 0));
             if (gain < 0.025) continue;
+            const name = files[cueFile(seg.item.scene, cue, this.surfaceAt)];
+            if (!name) continue;
             audioCues.push({
               t: Number((timelineOffset + (cueSec - seg.start)).toFixed(4)),
               file: name,
@@ -401,9 +428,9 @@
         const scene = seg.item?.scene;
         if (scene?.soundFiles?.length && dur > 0) {
           const s0 = seg.start * 1000, s1 = seg.end * 1000;
-          const add = (fromMs, toMs, file, x, y, z, g0, loop) => {
+          const add = (fromMs, toMs, file, x, y, z, g0, loop, range) => {
             const cam = camFor ? camFor(seg.item, fromMs / 1000) : null;
-            const { gain, pan } = spatialize([0, 0, 1, x, y, z, g0], cam);
+            const { gain, pan } = spatialize([0, 0, 1, x, y, z, g0], cam, range);
             if (!file || gain < 0.025) return;
             const cue = { t: Number((timelineOffset + (fromMs / 1000 - seg.start)).toFixed(4)), file, gain: Number(gain.toFixed(3)), pan: Number(pan.toFixed(3)) };
             if (loop) cue.dur = Number(((toMs - fromMs) / 1000).toFixed(4));
@@ -416,7 +443,12 @@
           };
           const follow = l => {
             const from = Math.max(l[0], s0), to = Math.min(l[1], s1), file = scene.soundFiles[l[2] | 0];
-            const at = ms => { const cam = camAt(ms); return mixLoop(l[3] | 0, l[4], l[5], l[6], l[7], l[8] || 0, cam, ghostMap(cam?.movers)); };
+            const range = rangeOf(scene, l[2] | 0);
+            const at = ms => {
+              const cam = camAt(ms), mix = mixLoop(l[3] | 0, l[4], l[5], l[6], l[7], range, cam, ghostMap(cam?.movers));
+              mix.gain *= this._weather(scene, ms, cam, range);
+              return mix;
+            };
             let last = null;
             for (let ms = from, a = at(from); ms < to && file;) {
               const next = Math.min(to, (Math.floor(ms / 250) + 1) * 250), b = at(next >= to ? Math.max(from, Math.floor(to / 250) * 250) : next);
@@ -434,15 +466,15 @@
           };
           for (const l of scene.soundLoops || []) {
             if (l[0] >= s1) break;
-            if (l[1] > s0 && l[3] >= 0) follow(l);
-            else if (l[1] > s0) add(Math.max(l[0], s0), Math.min(l[1], s1), scene.soundFiles[l[2] | 0], l[4], l[5], l[6], l[7], true);
+            if (l[1] > s0 && (l[3] >= 0 || !rangeOf(scene, l[2] | 0)[1])) follow(l);
+            else if (l[1] > s0) add(Math.max(l[0], s0), Math.min(l[1], s1), scene.soundFiles[l[2] | 0], l[4], l[5], l[6], l[7], true, rangeOf(scene, l[2] | 0));
           }
           for (const r of scene.shapeSounds || []) {
             if (r[0] >= s1) break;
             if (r[1] <= s0) continue;
             const snd = this._shapeRunSound(scene, r);
-            if (snd?.loop) add(Math.max(r[0], s0), Math.min(r[1], s1), snd.file, r[6], r[7], r[8], 0.6, true);
-            else if (snd && r[9] && r[0] >= s0) add(r[0], r[0], snd.file, r[6], r[7], r[8], 0.8, false);
+            if (snd?.loop) add(Math.max(r[0], s0), Math.min(r[1], s1), snd.file, r[6], r[7], r[8], 0.6, true, snd.range);
+            else if (snd && r[9] && r[0] >= s0) add(r[0], r[0], snd.file, r[6], r[7], r[8], 0.8, false, snd.range);
           }
         }
         timelineOffset += dur;

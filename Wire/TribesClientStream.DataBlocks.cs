@@ -86,8 +86,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (f.Flag("cone.out")) f.UF("out", 10);
                     if (f.Flag("cone.vec")) { f.SignedUF("x", 10); f.SignedUF("y", 10); f.Flag("zneg"); }
                     if (f.Flag("cone.outvol")) f.F("outvol");
-                    if (f.Flag("min")) f.F("min");
-                    if (f.Flag("max")) SoundProfileRanges[block] = f.F("max");
+                    // A distance left out is the engine's default (SoundProfileData's constructor), not "none".
+                    float min = f.Flag("min") ? f.F("min") : 30f, max = f.Flag("max") ? f.F("max") : 300f;
+                    SoundProfileRanges[block] = (SoundProfileFlags[block] & 0x30) != 0 ? (min, max) : (0f, 0f);
                     break;
                 case GSound:
                     SoundNames[block] = Str(f, "wav"); f.UF("priority", 6); SoundProfiles[block] = f.Block("profile", GSoundProfile);
@@ -122,9 +123,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     a.JetSound = f.Block("jetSound", GSound);
                     for (int i = 0; i < FootSoundCount; i++)
                     {
-                        int rf = f.Block("rFoot", GSound);
-                        int lf = f.Block("lFoot", GSound);
-                        if (i == 0) { a.FootSoundR = rf; a.FootSoundL = lf; }
+                        a.FootSoundsR[i] = f.Block("rFoot", GSound);
+                        a.FootSoundsL[i] = f.Block("lFoot", GSound);
                     }
                     f.I("footPrint0"); f.I("footPrint1");
                     a.BoxWidth = f.F("boxWidth"); a.BoxDepth = f.F("boxDepth");
@@ -271,11 +271,18 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         // Vehicle slots: fire, crash, mount, dismount, idle, move. A projectile's sound plays while it flies.
         public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int[]> VehicleSounds = new System.Collections.Generic.Dictionary<(int, int), int[]>();
         public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int> ProjectileSounds = new System.Collections.Generic.Dictionary<(int, int), int>();
-        public readonly System.Collections.Generic.Dictionary<int, float> SoundProfileRanges = new System.Collections.Generic.Dictionary<int, float>();
+        public readonly System.Collections.Generic.Dictionary<int, (float Min, float Max)> SoundProfileRanges = new System.Collections.Generic.Dictionary<int, (float Min, float Max)>();
 
-        // How far a sound carries (its profile's maxDistance), 0 when the profile gives none.
-        public float SoundRange(int soundBlock) =>
-            SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileRanges.TryGetValue(p, out float max) ? max : 0f;
+        // A sound is at full loudness up to Min and gone at Max; (0, 0): not placed in the world (no 3D flag).
+        public (float Min, float Max) SoundRange(int soundBlock) =>
+            SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileRanges.TryGetValue(p, out var range) ? range : (30f, 300f);
+
+        // For a sound known only by its file name: the block that plays that file.
+        public int SoundBlock(string wav)
+        {
+            foreach (var kv in SoundNames) if (string.Equals(kv.Value, wav, StringComparison.OrdinalIgnoreCase)) return kv.Key;
+            return -1;
+        }
 
         // Profile flag 2 is the loop bit in stock data (thrust, generator, machinegun, elf_fire, turret_whir).
         public bool SoundLoops(int soundBlock) =>

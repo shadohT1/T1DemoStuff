@@ -494,6 +494,42 @@ class IndexTest(unittest.TestCase):
         self.assertIn("female1/dsgst1", scene["SoundFiles"])
         self.assertEqual(len(scene["Sounds"]), 1)
 
+    def test_sounds_carry_their_range_and_place(self):
+        w = BitWriter(); w.u(0, 2); w.flag(True)
+        def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)
+        for block, flags, least, most in ((0, 32, 10.0, 70.0), (1, 32, None, 500.0), (2, 0, None, None)):
+            event(1112); w.u(0, 6); w.u(3, 8); w.u(block, 8)  # SoundProfile
+            w.u(flags, 6); w.u(0, 10)
+            for _ in range(4): w.flag(False)  # cone
+            for distance in (least, most):
+                w.flag(distance is not None)
+                if distance is not None: w.f32(distance)
+        for block, wav, profile in ((0, "far.wav", 1), (1, "menu.wav", 2)):
+            event(1112); w.u(1, 6); w.u(2, 8); w.u(block, 8)  # Sound
+            w.string(wav); w.u(0, 6); w.u(profile + 1, 8)
+        event(1119); w.u(0, 7); w.string("pain")  # Voice of slot 0
+        event(1119); w.u(5, 7); w.string("pain")  # a player the client has no body for
+        event(1116); w.u(1, 8); w.flag(True); w.u(128, 8); w.u(128, 8); w.flag(False); w.u(256, 9)  # LocSound overhead
+        event(1120); w.u(7, 10); w.u(0, 2); w.u(1, 8)  # Sound of a missing ghost
+        event(1120); w.u(2, 10); w.u(0, 2); w.u(2, 8)  # Sound of the player
+        w.flag(False); w.flag(False); w.flag(False)
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in scene_and_wire_packets() + [(3000, w.to_bytes())]:
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        scene = result["Scene"]
+        cues = {scene["SoundFiles"][int(c[1])]: (c, scene["SoundRanges"][int(c[1])]) for c in scene["Sounds"] if c[0] == 3000}
+        self.assertEqual(sorted(cues), ["far.wav", "female1/pain", "menu.wav"])
+        self.assertEqual(sum(c[0] == 3000 for c in scene["Sounds"]), 3)
+        voice, reach = cues["female1/pain"]
+        self.assertEqual((voice[2:6], reach), ([1, 15, 30, 12], [10, 70]))  # from the speaker, with profile 0
+        far, reach = cues["far.wav"]
+        self.assertEqual(reach, [30, 500])  # no min sent: the engine's default
+        self.assertAlmostEqual(far[5] - 12, 500 * 256 / 511, delta=0.5)  # a fraction of its own range
+        self.assertEqual(cues["menu.wav"][1], [0, 0])  # no 3D flag: not placed
+
     def test_recorder_view_adds_unacknowledged_moves(self):
         # Packet 2 (2500 ms) acknowledges move 1 (Format 1.0 counts from 1: the first record) with yaw 0.5, pitch 0.1.
         # The later moves are the client's prediction: two whole ticks and 3/32 of the newest, pitch clamped to 88°.

@@ -51,7 +51,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             Ghost(559, "Planet", Planet);
             Ghost(560, "Sky", Sky);
             Ghost(562, "StarField", (f, g) => { f.Flag("visible"); f.Flag("bottom"); f.Raw("colors", 3 * 96); f.Flag("front"); });
-            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) f.F("intensity"); if (f.Flag("w")) f.Vec("wind"); f.Flag("suspend"); f.Flag("rain"); });
+            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) f.F("intensity"); if (f.Flag("w")) f.Vec("wind"); f.Flag("suspend"); g.Precipitation = f.Flag("rain") ? 2 : 1; });
             Ghost(600, "Bullet", (f, g) => Projectile(f, g, GBullet));
             Ghost(601, "Grenade", (f, g) => Projectile(f, g, GGrenade));
             Ghost(602, "RocketDumb", (f, g) => Projectile(f, g, GRocket));
@@ -199,8 +199,11 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             if (f.Flag("skip")) return;
             StaticBase(f, g);
             if (f.Flag("init")) DatFile(f, g, GTurret);
-            if (f.Flag("rot")) f.UF("rot", 8);
-            if (f.Flag("elev")) f.UF("elev", 8);
+            float rot = g.TurretRot, elev = g.TurretElev;
+            if (f.Flag("rot")) g.TurretRot = f.UF("rot", 8);
+            if (f.Flag("elev")) g.TurretElev = f.UF("elev", 8);
+            g.Turning = rot != g.TurretRot || elev != g.TurretElev;
+            g.TurretUpdates++;
             if (f.Flag("fire")) g.FireCount = f.U("count", 2);
             if (f.Flag("state")) g.MachineState = f.U("state", 4);
             g.FireSound = f.Flag("fireSound");
