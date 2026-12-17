@@ -32,6 +32,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public float TurretRot, TurretElev;
         public bool Turning;
         public int TurretUpdates;
+        // Moveable: its path, the waypoint it left and for how many seconds it has been under way. Fade: 1 out, 2 in.
+        public int Path = -1, Waypoint, Fade;
+        public float PathTime;
         // Snowfall: 1 snow, 2 rain; share of the engine's drop count, wind (its z is the fall), drawing switched off.
         public int Precipitation;
         public float Intensity;

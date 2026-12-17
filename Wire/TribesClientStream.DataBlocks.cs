@@ -170,7 +170,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     f.Flag("displace"); f.Flag("blockFwd"); f.Flag("blockBack");
                     // Stock slots: start, stop, run (a loop), blocked (door1/door2, elevator1/elevator2 + generator hum).
                     MoverSounds[block] = new[] { f.Block("sfx0", GSound), f.Block("sfx1", GSound), f.Block("sfx2", GSound), f.Block("sfx3", GSound) };
-                    f.F("speed");
+                    MoverSpeeds[block] = f.F("speed");
                     break;
                 case 8:
                     SensorData(f);
@@ -266,6 +266,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             new System.Collections.Generic.Dictionary<(int, int), System.Collections.Generic.List<(string, int)>>();
         public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int> ShapeAmbientSounds = new System.Collections.Generic.Dictionary<(int, int), int>();
         public readonly System.Collections.Generic.Dictionary<int, int[]> MoverSounds = new System.Collections.Generic.Dictionary<int, int[]>();
+        public readonly System.Collections.Generic.Dictionary<int, float> MoverSpeeds = new System.Collections.Generic.Dictionary<int, float>();
         public readonly System.Collections.Generic.Dictionary<int, int[]> TurretSounds = new System.Collections.Generic.Dictionary<int, int[]>();
 
         // Vehicle slots: fire, crash, mount, dismount, idle, move. A projectile's sound plays while it flies.

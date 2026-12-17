@@ -278,6 +278,22 @@
     return createImageBitmap(c);
   }
 
+  // Where a fixture is: doors and elevators move. fade: 1 solid, 0 gone (an open force field fades out in 2.5 s).
+  function staticPlace(s, ms) {
+    const list = s.moves;
+    if (!list?.length) return { pos: [s.x, s.y, s.z], rot: [s.rotX || 0, s.rotY || 0, s.rotZ || 0], fade: 1 };
+    const a = list[Math.max(0, sampleIndexAt(list, ms))], b = list[list.indexOf(a) + 1];
+    // Updates come every 0.1 to 0.3 s while it moves; the first one after standing still is a jump, as in the game.
+    const f = b && b[0] - a[0] <= 500 ? clamp((ms - a[0]) / (b[0] - a[0]), 0, 1) : 0;
+    const at = k => f ? lerp(a[k], b[k], f) : a[k];
+    const far = clamp((Math.max(ms, a[0]) - a[8]) / 2500, 0, 1);
+    return {
+      pos: [at(1), at(2), at(3)],
+      rot: [4, 5, 6].map(k => f ? lerpAngle(a[k], b[k], f) : a[k]),
+      fade: a[7] === 1 ? 1 - far : a[7] === 2 ? far : 1
+    };
+  }
+
   function sampleVehicle(actor, ms) {
     const list = actor.samples;
     if (!list || !list.length) return null;
@@ -2023,7 +2039,8 @@
 
     // pose: per-part matrices from samplePose() (rigid DTS meshes default to their rest "root" pose),
     // or a frame index from morphFrame() for cel-animated meshes.
-    _drawTexturedMesh(batches, pos, rotMat3, skin = '', tint = [1, 1, 1], pose = null) {
+    // fade below 1 draws the whole shape see-through.
+    _drawTexturedMesh(batches, pos, rotMat3, skin = '', tint = [1, 1, 1], pose = null, fade = 1) {
       const { gl, texU } = this.gpu;
       const normSkin = (skin && skin.toLowerCase() !== 'base') ? skin.toLowerCase() : '';
       const frame = typeof pose === 'number' ? pose : -1;
@@ -2032,9 +2049,9 @@
       let boundUniforms = false;
       let deferredPose = null;
       for (const b of batches) {
-        if (b.flags & 6) {
+        if (b.flags & 6 || fade < 1) {
           if (pose && !deferredPose) deferredPose = pose.slice();
-          this._translucentDraws.push({ b, pos, rotMat3, normSkin, tint, pose: deferredPose, parts: batches.anim ? batches.anim.parts : 0, frame });
+          this._translucentDraws.push({ b, pos, rotMat3, normSkin, tint, pose: deferredPose, parts: batches.anim ? batches.anim.parts : 0, frame, fade });
           continue;
         }
         if (!boundUniforms) {
@@ -3053,10 +3070,11 @@
       gl.depthMask(false);
       for (const item of this._translucentDraws) {
         if (item.b.flags & 2) gl.blendFunc(gl.ONE, gl.ONE);
+        else if (item.fade < 1) { gl.blendColor(0, 0, 0, item.fade); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA); }
         else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.uniform3fv(texU.uModelPos, item.pos);
         gl.uniformMatrix3fv(texU.uModelRot, false, item.rotMat3);
-        gl.uniform3fv(texU.uTint, item.tint);
+        gl.uniform3fv(texU.uTint, item.b.flags & 2 && item.fade < 1 ? mul(item.tint, item.fade) : item.tint);
         this._setPose(item.pose, item.parts);
         this._bindAndDrawBatch(item.b, item.normSkin, item.frame ?? -1);
       }
@@ -3232,8 +3250,9 @@
             } else {
               const mesh = this._shapes.get(key) || this._shapes.get(key + '.dts');
               if (mesh) {
-                this._drawTexturedMesh(mesh.batches, [s.x, s.y, s.z], tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0),
-                  '', [1, 1, 1], s.turret?.length && mesh.anim?.turret ? turretPose(mesh.anim, s.turret, ms) : staticPose(mesh.anim, key, timeSec));
+                const { pos, rot, fade } = staticPlace(s, ms);
+                if (fade > 0) this._drawTexturedMesh(mesh.batches, pos, tribesEulerMat3(...rot), '', [1, 1, 1],
+                  s.turret?.length && mesh.anim?.turret ? turretPose(mesh.anim, s.turret, ms) : staticPose(mesh.anim, key, timeSec), fade);
               } else if (!this.assetStats.active) {
                 const col = s.team >= 0 ? teamRgb(s.team).map(v => v * 0.8) : [0.5, 0.6, 0.58];
                 pushBox(dynTris, s.x, s.y, s.z + 1.2, 2.2, 2.2, 2.4, s.rotZ || 0, col);
@@ -3651,5 +3670,5 @@
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
   ReplayRenderer3D.stripWaveTag = stripWaveTag;
-  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts, turretThreads, turretPose };
+  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts, turretThreads, turretPose, staticPlace };
 })(globalThis);

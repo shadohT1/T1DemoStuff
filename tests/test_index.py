@@ -582,6 +582,50 @@ class IndexTest(unittest.TestCase):
             [1000, 0.2, 0.4, 3, ago, ago], [2000, 0.2, 0.4, 3, ago, 2000], [3000, 0.2, 0.4, 1, ago, 2000],
             [4000, 0, 0.4, 1, 4000, 2000], [4500, 0, 0.4, 0, 4000, 2000], [5000, 0, 0.4, 2, 5000, 2000]])
 
+    def test_door_on_its_path(self):
+        # A door sends no position, only its path and how far along it is. Seen closed at 1 s; at 2 s it is halfway to the
+        # next waypoint and fading out, at 2.2 s there; at 3 s it fades in from where the fade out had got to.
+        def door(new=False, waypoint=None, fade=None, path=False):
+            w = BitWriter()
+            w.u(0, 2); w.flag(path)  # no rates; events
+            if path:
+                w.flag(True); w.flag(False); w.u(1112 - 1024, 7); w.u(7, 6); w.u(1, 8); w.u(0, 8)  # the one Moveable block
+                w.u(0, 8)
+                for text in ("", "Door", "door", ""): w.string(text)
+                w.u(0, 8 + 8 + 8 + 8 + 32 + 32 + 16 + 1 + 8 + 2 + 3 + 4 * 8); w.f32(2)  # ..., 2 m/s
+                w.flag(True); w.flag(False); w.u(1061 - 1024, 7)  # SimPath
+                w.flag(True); w.u(0, 10); w.u(5, 32); w.flag(True); w.flag(False); w.u(2, 32)
+                for v in (0, 0, 1, 0, 0, 4, 0, 0, 0, 10, 20, 5) + (0, 0, 0, 0, 0, 0, 0, 0, 1, 10, 20, 9): w.f32(v)
+                w.flag(False)
+            w.flag(False)  # no control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(544, 10)
+            w.flag(False); w.flag(False); w.flag(False)  # base, shield, threads
+            w.flag(fade is not None)
+            if fade is not None: w.flag(fade)
+            for _ in range(3): w.flag(False)  # place, damage, target
+            if new: w.u(0, 2)
+            w.flag(new)
+            if new: w.u(5, 8)
+            w.flag(waypoint is not None)
+            if waypoint: w.u(waypoint[0], 4); w.f32(waypoint[1])
+            w.flag(False)  # state
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, door(True, (0, 0), path=True)), (1500, door()), (2000, door(False, (0, 1), False)),
+                           (2200, door(False, (1, 0), False)), (3000, door(fade=True))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        fixtures = result["Scene"]["Statics"]
+        self.assertEqual([(s["X"], s["Y"], s["Z"], s["StartMs"]) for s in fixtures], [(10, 20, 5, 0)])
+        self.assertEqual(fixtures[0]["Moves"], [
+            [1000, 10, 20, 5, 0, 0, 0, 0, 0], [2000, 10, 20, 7, 0, 0, 0.5, 1, 2000],
+            [2200, 10, 20, 9, 0, 0, 1, 1, 2000], [3000, 10, 20, 9, 0, 0, 1, 2, 1500]])
+
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)

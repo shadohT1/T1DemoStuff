@@ -113,6 +113,13 @@ const rig = { parts: 1, rest: new Float32Array(12), scratch: new Float32Array(12
   nodes: [{ parent: -1, rest: at(100) }, { parent: 0, rest: at(0) }], worlds: [new Float32Array(12), new Float32Array(12)], slots: [{ node: 1, at: [1, 0, 0] }],
   threads: new Map([['deploy', thread(1, new Map([[0, keys(0, 8)]]))], ['turn', thread(1, new Map([[0, keys(50, 50)], [1, keys(0, 20)]]))]]) } };
 if (Math.abs(turretPose(rig, aims, 4000)[3] - 10) > 1e-4) fail('turret pose: ' + turretPose(rig, aims, 4000)[3]);
+// A door: still until its first update on the way, smooth between updates, fading out over 2.5 s and back after a seek.
+const { staticPlace } = g.ReplayRenderer3D.debug;
+const door = { moves: [[1000, 0, 0, 5, 0, 0, 0, 0, 0], [4000, 0, 0, 6, 0, 0, 0, 1, 4000], [4200, 0, 0, 8, 0, 0, 0, 1, 4000]] };
+for (const [t, z, fade] of [[0, 5, 1], [3900, 5, 1], [4100, 7, 0.96], [5250, 8, 0.5], [9000, 8, 0], [1500, 5, 1]]) {
+  const now = staticPlace(door, t);
+  if (Math.abs(now.pos[2] - z) > 1e-6 || Math.abs(now.fade - fade) > 1e-6) fail('door at ' + t + ': ' + JSON.stringify(now));
+}
 // Chat text without its arguments: a wave, a mod's own tag, one that ends at a space, one in brackets.
 const lines = ['Yes.~wyes', 'deployed~job:fin~job:am-wait~w', 'Hi ~wbye all', 'One~z[two words] three'].map(t => (g.ReplayRenderer3D.stripWaveTag || (x => x))(t)).join('|');
 if (lines !== 'Yes.|deployed|Hi all|One three') fail('chat arguments: ' + lines);

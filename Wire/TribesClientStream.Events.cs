@@ -51,14 +51,15 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             Event(1061, "SimPath", r =>
             {
                 ReadEventTarget(r);
-                r.UInt(32);
-                if (r.Flag())
-                {
-                    r.Flag();
-                    int count = (int)r.UInt(32);
-                    if (count < 0 || count > 256) throw new TribesDecodeException("path waypoint count " + count, r.Position);
-                    for (int i = 0; i < count * 12; i++) r.UInt(32);
-                }
+                int id = (int)r.UInt(32);
+                if (!r.Flag()) { paths.Remove(id); return; }
+                r.Flag();
+                int count = (int)r.UInt(32);
+                if (count < 0 || count > 256) throw new TribesDecodeException("path waypoint count " + count, r.Position);
+                var path = new float[count * 12];
+                for (int i = 0; i < path.Length; i++) path[i] = r.F32Raw();
+                paths[id] = path;
+                foreach (var g in Ghosts) if (g?.Class == "Moveable" && g.Path == id) PlaceMoveable(g);
             });
             Event(1104, "MissionReset", r => { MissionResets++; GhostAlwaysDone = false; Objectives.Clear(); ObjectivesVersion++; Array.Clear(CommandTargets, 0, CommandTargets.Length); CommandTargetsVersion++; foreach (var t in Teams.Values) { t.Score = 0; t.ScoreText = ""; } });
             Event(1099, "PlayerAdd", r =>

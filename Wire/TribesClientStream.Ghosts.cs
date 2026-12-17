@@ -155,7 +155,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                         };
                 g.PoseVersion++;
             }
-            if (f.Flag("fade")) f.Flag("in");
+            g.Fade = !f.Flag("fade") ? 0 : f.Flag("in") ? 2 : 1;
         }
 
         void StaticBase(Fields f, TribesGhost g)
@@ -213,9 +213,28 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             StaticBase(f, g);
             if (g.Updates == 0) DatFile(f, g, GMoveable);
-            if (f.Flag("path")) f.U("path", 8);
-            if (f.Flag("wp")) { f.U("wp", 4); f.F("time"); }
+            if (f.Flag("path")) g.Path = f.U("path", 8);
+            if (f.Flag("wp")) { g.Waypoint = f.U("wp", 4); g.PathTime = f.F("time"); }
             if (f.Flag("state")) { g.Blocked = f.Flag("blocked"); f.U("stop", 4); g.MachineState = f.U("state", 2); }
+            PlaceMoveable(g);
+        }
+
+        // SimPath events, per path: 12 numbers a waypoint (turn and way to the next one, rotation, position).
+        readonly System.Collections.Generic.Dictionary<int, float[]> paths = new System.Collections.Generic.Dictionary<int, float[]>();
+
+        // A door or elevator never sends a position: it is so many seconds of its speed along the way from its waypoint to
+        // the next (Moveable::updatePosition).
+        void PlaceMoveable(TribesGhost g)
+        {
+            if (!paths.TryGetValue(g.Path, out var p) || p.Length == 0) return;
+            int at = g.Waypoint * 12;
+            float time = g.PathTime;
+            if (at >= p.Length) { at = 0; time = 0; }
+            float speed = MoverSpeeds.TryGetValue(g.DataBlock, out float s) ? s : 1;
+            float full = (float)System.Math.Sqrt(p[at + 3] * p[at + 3] + p[at + 4] * p[at + 4] + p[at + 5] * p[at + 5]) / speed;
+            float part = System.Math.Min(time / (full > 0 ? full : 1), 1);
+            g.SetRotation(p[at + 6] + p[at] * part, p[at + 7] + p[at + 1] * part, p[at + 8] + p[at + 2] * part);
+            g.SetPosition(p[at + 9] + p[at + 3] * part, p[at + 10] + p[at + 4] * part, p[at + 11] + p[at + 5] * part);
         }
 
         bool Move(Fields f) { f.U("fwd", 4); f.U("back", 4); f.U("left", 4); f.U("right", 4); bool jet = f.Flag("jet"); f.Flag("jump"); f.Flag("crouch"); return jet; }

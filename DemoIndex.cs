@@ -8,7 +8,9 @@ record ScenePlayer(int Id, string Name, int Team, string Skin);
 record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs,
     // A turret's aim on each change: ms, rotation 0-1 of a turn, elevation 0-1, state (0 closed, 1 closing, 2 opening,
     // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired.
-    List<double[]> Turret = null);
+    List<double[]> Turret = null,
+    // A door's or elevator's place on each change: ms, x, y, z, rotation x, y, z, fade (0 none, 1 out, 2 in), fade start.
+    List<double[]> Moves = null);
 record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples,
     List<double[]> Damage = null); // a player's: ms, then 0 (whole) to 1 (dead), on each change
 record SceneTerrain(string Ted, float OriginX, float OriginY, float VisibleDistance, float HazeDistance);
@@ -173,6 +175,16 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             var now = new[] { ms, Math.Round(g.TurretRot, 4), Math.Round(g.TurretElev, 4), state, since, shot };
             if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) Samples.Add(now);
         }
+    }
+
+    static void AddMove(List<double[]> moves, TribesGhost g, uint ms)
+    {
+        var last = moves.Count > 0 ? moves[^1] : null;
+        // Fades take 2.5 s. One that turns round goes on from how far it had come (ShapeBase::startFadeIn, startFadeOut).
+        // One already under way at first sight counts as done.
+        double was = last?[7] ?? 0, start = g.Fade == 0 ? 0 : last == null ? ms - 2500.0 : was == g.Fade ? last[8] : was == 0 ? ms : ms - Math.Max(0, 2500 - (ms - last[8]));
+        var now = new[] { ms, R2(g.X), R2(g.Y), R2(g.Z), R3(g.RotX), R3(g.RotY), R3(g.RotZ), g.Fade, start };
+        if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) moves.Add(now);
     }
 
     sealed class ShapeAudioTrack
@@ -1661,7 +1673,17 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         : g.Class == "Item" ? "Item" : "Static";
                     string shape = isInterior ? (g.Name ?? "") : (stream.ShapeOf(g) ?? "");
                     string name = g.Name ?? (string.IsNullOrEmpty(shape) ? g.Class : shape);
-                    if (g.Class is "Item" or "Moveable")
+                    if (g.Class == "Moveable")
+                    {
+                        // Doors and elevators stay too, where last seen. Each has a path of its own.
+                        var mkey = ("Moveable", shape, g.Path, g.DataBlock, 0);
+                        if (!persistedStatics.TryGetValue(mkey, out var mover))
+                            persistedStatics[mkey] = mover = new SceneStatic(g.Index, kind, name, shape, g.Team,
+                                (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
+                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, Moves: new());
+                        AddMove(mover.Moves, g, time);
+                    }
+                    else if (g.Class == "Item")
                     {
                         uint startMs = activeStatics.TryGetValue(g, out var prevS) ? prevS.StartMs : time;
                         activeStatics[g] = new SceneStatic(g.Index, kind, name, shape, g.Team,
