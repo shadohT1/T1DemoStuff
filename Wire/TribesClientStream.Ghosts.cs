@@ -228,9 +228,14 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 if (f.Flag("move")) { Move(f); f.UF("speed", 10); f.F("lift"); f.U("skip", 4); }
             }
             if (f.Flag("speed")) { f.UF("speed", 10); f.UF("desired", 10); }
-            if (f.Flag("fire")) f.U("count", 2);
-            if (f.Flag("damage")) f.U("level", 6);
-            if (f.Flag("sound")) f.U("state", 2);
+            if (f.Flag("fire")) g.FireCount = f.U("count", 2);
+            if (f.Flag("damage"))
+            {
+                float level = f.UF("level", 6);
+                if (level > g.DamageLevel && g.Updates > 0) g.CrashCount++; // the client plays the crash sound here
+                g.DamageLevel = level;
+            }
+            if (f.Flag("sound")) g.MachineState = f.U("state", 2); // engine: 2 under power, else 0 or 1
         }
 
         const float PlayerMaxPitch = 88f * (float)System.Math.PI / 180f;
@@ -268,8 +273,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 }
                 else { p.Speed = 0; p.VX = p.VY = p.VZ = 0; }
                 p.Contact = f.Flag("contact"); g.SetRotation(0, 0, f.U("rot", 9) * (TwoPi / 511));
-                if (!initial) { p.Jetting = Move(f); p.EnergyFraction = f.U("energy", 7) / 127f; f.U("skip", 4); f.Flag("noInterp"); }
-                p.Version++;
+                p.NoInterp = true;
+                if (!initial) { p.Jetting = Move(f); p.EnergyFraction = f.U("energy", 7) / 127f; f.U("skip", 4); p.NoInterp = f.Flag("noInterp"); }
+                p.Version++; p.MoveVersion++;
             }
             if (f.Flag("anim")) { p.Animation = f.U("anim", 6); p.AnimationVersion++; p.Version++; }
             if (f.Flag("recharge")) p.RechargeRate = f.F("rate");

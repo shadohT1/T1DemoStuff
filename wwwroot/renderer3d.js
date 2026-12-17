@@ -353,7 +353,7 @@
       z += (next[3] - (a[3] + a[6] * span + 0.5 * g * span * span)) * w;
     }
     const totalAge = Math.max(0, (ms - list[0][0]) / 1000);
-    return { cls: actor.class, shape: actor.shape || '', x, y, z, vx: a[4], vy: a[5], vz: a[6] + g * age, age, totalAge, resting, exploded: false, beam: false };
+    return { ghost: actor.ghost, cls: actor.class, shape: actor.shape || '', x, y, z, vx: a[4], vy: a[5], vz: a[6] + g * age, age, totalAge, resting, exploded: false, beam: false };
   }
 
   function sampleControl(controls, ms) {
@@ -529,6 +529,8 @@
     if (!st || st.prev.length !== n)
       st = holder._seqBlend = { seq: seqName, start: -1e9, last: -1e9, prev: new Float32Array(n), from: new Float32Array(n), out: new Float32Array(n) };
     const continuous = ms >= st.last && ms - st.last < 250;
+    // Within one sequence too: after a seek back, a blend started later would run at a negative f and fling the parts.
+    if (!continuous) st.start = -1e9;
     if (seqName !== st.seq) {
       st.start = continuous ? ms : -1e9;
       if (continuous) st.from.set(st.prev);
@@ -2754,6 +2756,7 @@
         }
       }
       this.lastPlayers = players;
+      this.lastMovers = [...players, ...vehicles, ...projectiles]; // what a looping sound can follow
       const ctrl = sampleControl(scene.controls, ms);
       const cam = this._resolveCamera(demo, ms, players, vehicles, ctrl);
       const basis = cameraBasis(cam.yaw, cam.pitch);

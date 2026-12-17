@@ -23,6 +23,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 int argc = r.Int(5);
                 var call = new string[argc];
                 for (int i = 0; i < argc; i++) call[i] = r.String();
+                Trace?.Invoke($"    call {string.Join(" | ", call)}");
                 RemoteCallReceived?.Invoke(call);
             });
             Event(1035, "SimAction", r => ReadEventTarget(r));

@@ -348,6 +348,13 @@ self.addEventListener('message', async ev => {
       return;
     }
 
+    if (op === 'clip') {
+      const api = await bootWasm(id);
+      const buf = api.Clip(new Uint8Array(msg.buffer), msg.from, msg.to).slice().buffer;
+      self.postMessage({ id, ok: true, value: buf }, [buf]);
+      return;
+    }
+
     if (op === 'ensureSession') {
       const api = await bootWasm(id);
       await loadManifest();

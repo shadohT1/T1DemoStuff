@@ -13,14 +13,15 @@
     return lo;
   }
 
-  function spatialize(cue, cam) {
+  // range: the distance at which the sound is gone (its Tribes profile's maxDistance); 0 uses the viewer's long curve.
+  function spatialize(cue, cam, range = 0) {
     const kind = cue[2] | 0;
     const baseGain = cue[6] ?? 0.8;
     if (kind !== 1 || !cam?.pos) return { gain: baseGain, pan: 0 };
     const dx = cue[3] - cam.pos[0], dy = cue[4] - cam.pos[1], dz = cue[5] - cam.pos[2];
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist > 280) return { gain: 0, pan: 0 };
-    const att = 1 / (1 + Math.pow(dist / 45, 1.45));
+    if (dist > (range || 280)) return { gain: 0, pan: 0 };
+    const att = range ? (1 - dist / range) ** 2 : 1 / (1 + Math.pow(dist / 45, 1.45));
     let pan = 0;
     if (dist > 1) {
       const yaw = cam.yaw || 0;
@@ -29,6 +30,16 @@
     }
     return { gain: baseGain * att, pan };
   }
+
+  // Loudness and direction of a loop: it follows its ghost, and the viewed player's own is not placed.
+  function mixLoop(follow, x, y, z, gain, range, cam, byGhost) {
+    const p = follow >= 0 ? byGhost.get(follow) : null;
+    if (p?.dead) return { gain: 0, pan: 0 };
+    if (p && cam?.firstPerson && cam.focus && p.ghost === cam.focus.ghost) return { gain, pan: 0 };
+    // A player's loops come from its weapon or pack; a vehicle or projectile's from itself.
+    return spatialize([0, 0, 1, p ? p.x : x, p ? p.y : y, p ? p.z + (p.jetting === undefined ? 0 : 1.4) : z, gain], cam, range);
+  }
+  const ghostMap = movers => new Map((movers || []).map(p => [p.ghost, p]));
 
   class ReplayAudioEngine {
     constructor(apiKey) {
@@ -59,14 +70,14 @@
       return { file: scene.soundFiles[set.files[i]], loop: !!set.loops[i] };
     }
 
-    // Looping sounds playing at ms: [file, followGhost, x, y, z, gain, key].
+    // Looping sounds playing at ms: [file, followGhost, x, y, z, gain, key, range].
     // ponytail: linear scan of every loop each frame; index by time if recordings reach tens of thousands.
     _activeLoops(scene, ms) {
       const out = [];
       const loops = scene.soundLoops || [];
       for (let i = 0; i < loops.length && loops[i][0] <= ms; i++) {
         const l = loops[i];
-        if (ms < l[1]) out.push([scene.soundFiles[l[2] | 0], l[3] | 0, l[4], l[5], l[6], l[7], 'L' + i]);
+        if (ms < l[1]) out.push([scene.soundFiles[l[2] | 0], l[3] | 0, l[4], l[5], l[6], l[7], 'L' + i, l[8] || 0]);
       }
       const runs = scene.shapeSounds || [];
       for (let i = 0; i < runs.length && runs[i][0] <= ms; i++) {
@@ -112,18 +123,15 @@
       const now = this.ctx.currentTime;
       const want = [];
       if (scene && cam?.pos) {
-        const byGhost = new Map((players || []).map(p => [p.ghost, p]));
-        for (const [file, follow, x, y, z, gain, key] of this._activeLoops(scene, this._t * 1000)) {
-          const p = follow >= 0 ? byGhost.get(follow) : null;
-          if (p?.dead) continue;
-          const own = p && cam.firstPerson && cam.focus && p.ghost === cam.focus.ghost;
-          const s = own ? { gain, pan: 0 } : spatialize([0, 0, 1, p ? p.x : x, p ? p.y : y, p ? p.z + 1.4 : z, gain], cam);
+        const byGhost = ghostMap(players);
+        for (const [file, follow, x, y, z, gain, key, range] of this._activeLoops(scene, this._t * 1000)) {
+          const s = mixLoop(follow, x, y, z, gain, range, cam, byGhost);
           if (s.gain >= 0.02) want.push({ key, file, gain: s.gain, pan: s.pan });
         }
       }
       want.sort((a, b) => b.gain - a.gain);
       const keep = new Set();
-      for (const w of want.slice(0, 6)) {
+      for (const w of want.slice(0, 8)) {
         const buf = this.buffers.get(w.file);
         if (buf === undefined) { this._fetchBuffer(w.file); continue; }
         if (!buf) continue;
@@ -387,9 +395,9 @@
             });
           }
         }
-        // Loops (chaingun, generator hum, station use) as one cue that repeats its sound for dur seconds, mixed
-        // from where it is when it starts (a followed player's later moves are not tracked), and the shape
-        // sequence one-shots that started in view.
+        // Loops (generator hum, station use) as one cue that repeats its sound for dur seconds, and the shape
+        // sequence one-shots that started in view. A loop that follows a player, vehicle or projectile becomes
+        // quarter-second pieces, each carrying on from the last (off) and fading to the next one's loudness (gain2).
         const scene = seg.item?.scene;
         if (scene?.soundFiles?.length && dur > 0) {
           const s0 = seg.start * 1000, s1 = seg.end * 1000;
@@ -401,9 +409,33 @@
             if (loop) cue.dur = Number(((toMs - fromMs) / 1000).toFixed(4));
             audioCues.push(cue);
           };
+          const cams = new Map(); // one camera per quarter second, shared by every loop
+          const camAt = ms => {
+            if (!cams.has(ms)) cams.set(ms, camFor ? camFor(seg.item, ms / 1000) : null);
+            return cams.get(ms);
+          };
+          const follow = l => {
+            const from = Math.max(l[0], s0), to = Math.min(l[1], s1), file = scene.soundFiles[l[2] | 0];
+            const at = ms => { const cam = camAt(ms); return mixLoop(l[3] | 0, l[4], l[5], l[6], l[7], l[8] || 0, cam, ghostMap(cam?.movers)); };
+            let last = null;
+            for (let ms = from, a = at(from); ms < to && file;) {
+              const next = Math.min(to, (Math.floor(ms / 250) + 1) * 250), b = at(next >= to ? Math.max(from, Math.floor(to / 250) * 250) : next);
+              const steady = Math.abs(a.gain - b.gain) < 0.002 && Math.abs(a.pan - b.pan) < 0.02;
+              if (last && steady && last.steady && Math.abs(last.gain - a.gain) < 0.002) last.cue.dur += (next - ms) / 1000;
+              else if (a.gain < 0.02 && b.gain < 0.02) last = null;
+              else {
+                const cue = { t: Number((timelineOffset + (ms - s0) / 1000).toFixed(4)), file, gain: Number(a.gain.toFixed(3)), gain2: Number(b.gain.toFixed(3)),
+                  pan: Number(((a.pan + b.pan) / 2).toFixed(3)), dur: (next - ms) / 1000, off: (ms - l[0]) / 1000 };
+                audioCues.push(cue);
+                last = { cue, steady, gain: a.gain };
+              }
+              ms = next; a = b;
+            }
+          };
           for (const l of scene.soundLoops || []) {
             if (l[0] >= s1) break;
-            if (l[1] > s0) add(Math.max(l[0], s0), Math.min(l[1], s1), scene.soundFiles[l[2] | 0], l[4], l[5], l[6], l[7], true);
+            if (l[1] > s0 && l[3] >= 0) follow(l);
+            else if (l[1] > s0) add(Math.max(l[0], s0), Math.min(l[1], s1), scene.soundFiles[l[2] | 0], l[4], l[5], l[6], l[7], true);
           }
           for (const r of scene.shapeSounds || []) {
             if (r[0] >= s1) break;

@@ -26,7 +26,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public float DamageLevel;
         public int PoseVersion;
         // Turret: fire count, state, fire-sound flag. Moveable (door, elevator): state, blocked.
-        public int FireCount = -1, MachineState = -1;
+        public int FireCount = -1, MachineState = -1, CrashCount;
         public bool FireSound, Blocked;
 
         public TribesPlayerState Player;
@@ -80,6 +80,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public int MountGhost = -1, MountPoint = -1;
         public readonly TribesItemImage[] Images = new TribesItemImage[8];
         public int Version, ImageVersion;
+        public int MoveVersion;         // position updates received
+        public bool NoInterp;           // the last one asked not to be interpolated to (a teleport)
 
         public TribesPlayerState()
         {
@@ -272,7 +274,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             public struct EventSpan { public int Header, Body, End, Tag, Seq, SeqAt; public bool Ordered; }
             public struct GhostSpan { public int Start, End; public bool Create; public TribesGhost Ghost; }
-            public int EventsFlag, Control, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
+            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
             public bool GhostAlways;
             public readonly List<EventSpan> Events = new List<EventSpan>();
             public readonly List<GhostSpan> GhostList = new List<GhostSpan>();
@@ -390,6 +392,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     Trace?.Invoke($"CONTROL {ControlGhost} {g.Class}{f}");
                 }
             }
+            if (Layout != null) Layout.ControlObject = r.Position;
             if (GuiMode == InventoryGuiMode)
             {
                 while (r.Flag())

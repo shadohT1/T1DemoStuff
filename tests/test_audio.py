@@ -54,6 +54,24 @@ const out = audio.collectExportCues([{ item: demo, start: 4, end: 7 }], () => ca
 const mg = out.audioCues.find(c => c.file === 'machinegun.wav');
 if (!mg || mg.t !== 0 || mg.dur !== 3) fail('export loop cue: ' + JSON.stringify(mg));
 if (out.audioCues.filter(c => c.file === 'inv_activate.wav').length !== 1) fail('export one-shot shape cue');
+// A disc launcher's hum (heard to 40 m) follows its player and fades out as it walks off from 0 to 60 m in 3 s; in the
+// export it is pieces that carry on through the sound, each one starting at the loudness the last one ended on.
+const hum = { scene: { soundFiles: ['discloop.wav'], sounds: [], soundLoops: [[1000, 9000, 0, 7, 0, 0, 0, 0.45, 40]] } };
+const walker = sec => [{ ghost: 7, x: (sec - 4) * 20, y: 0, z: -1.4, jetting: false }];
+const heard = sec => {
+  audio.step(hum, sec - 0.01, sec, cam);
+  audio.buffers.set('discloop.wav', { name: 'discloop.wav' });
+  audio.updateLoops(hum, cam, walker(sec), true);
+  return audio._voices.get('L0')?.gain.gain.value || 0;
+};
+if (!(heard(4) > 0.44 && heard(5) > 0.1 && heard(5) < 0.12 && heard(6.5) === 0)) fail('hum by distance: ' + [4, 5, 6.5].map(heard));
+const pieces = audio.collectExportCues([{ item: hum, start: 4, end: 7 }], (item, sec) => ({ ...cam, movers: walker(sec) })).audioCues;
+if (pieces.length < 6 || pieces[0].off !== 3) fail('hum pieces: ' + JSON.stringify(pieces));
+for (let i = 1; i < pieces.length; i++)
+  if (pieces[i].gain !== pieces[i - 1].gain2 || Math.abs(pieces[i].t - pieces[i - 1].t - pieces[i - 1].dur) > 1e-6) fail('hum jumps at piece ' + i);
+// Seen through its own eyes it stays one steady sound.
+const eyes = audio.collectExportCues([{ item: hum, start: 4, end: 7 }], (item, sec) => ({ ...cam, firstPerson: true, focus: { ghost: 7 }, movers: walker(sec) })).audioCues;
+if (eyes.length !== 1 || eyes[0].dur !== 3 || eyes[0].gain !== 0.45) fail('own hum: ' + JSON.stringify(eyes));
 console.log('ok');
 """
 

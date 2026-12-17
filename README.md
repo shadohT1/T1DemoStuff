@@ -57,6 +57,13 @@ Event notes: **Midair**, **Kill**, and **Capture** events come from server repor
 2. Leave **Export source** on **3D View**, choose **MP4** or **MKV**, and click **Export**. When local Tribes sound archives are available and audio is unmuted, spatialized Tribes sound effects and voice packs are automatically mixed as stereo AAC audio into the exported clip.
 3. To stitch every range in the cut list into a single highlight reel, click **Export cut list**.
 
+### A shorter .rec
+Choose **REC (Tribes demo)** as the format and click **Export**: the range between **in** and **out** becomes a recording of its own that this studio and Tribes open. **Export cut list** downloads one `.rec` per clip. From a terminal:
+
+```powershell
+dotnet run --project T1DemoStudio.csproj -- --clip "C:\Demos\match.rec" 294.5 360 "C:\Demos\clip.rec"
+```
+
 ### Original-engine capture & export (with original game graphics and sound)
 1. Click **Play in Tribes** to launch the recording in `Tribes.exe` (fast-forwards to the selected timeline position and cleans up temporary files when the game exits).
 2. Click **Record window** to capture via the browser, or record in OBS and click **Open capture**.

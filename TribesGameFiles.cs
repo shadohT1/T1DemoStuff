@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 using ArenaPrototype.MapCompatibility.Tribes.Formats;
 
 // DurSec > 0: a loop, the sound repeated for that long.
-record AudioCueMix(double TimeSec, string File, float Gain, float Pan, double DurSec = 0);
+// DurSec > 0 repeats the sound for that long, from OffsetSec into it, its gain going from Gain to EndGain.
+record AudioCueMix(double TimeSec, string File, float Gain, float Pan, double DurSec, float EndGain, double OffsetSec);
 record HudFontInfo(int Height, int CellWidth, int Flags, int Baseline, int Spacing, Dictionary<int, int[]> Glyphs);
 
 sealed class TribesGameFiles
@@ -1786,7 +1787,7 @@ sealed class TribesGameFiles
 
         foreach (var cue in cues)
         {
-            if (cue.TimeSec < -0.25 || cue.TimeSec >= durationSec || cue.Gain <= 0.005f) continue;
+            if (cue.TimeSec < -0.25 || cue.TimeSec >= durationSec || Math.Max(cue.Gain, cue.EndGain) <= 0.005f) continue;
             var samples = await DecodePcmMono44kAsync(ffmpegPath, cue.File, cancel);
             if (samples.Length == 0) continue;
             int startFrame = (int)Math.Round(cue.TimeSec * rate);
@@ -1796,15 +1797,16 @@ sealed class TribesGameFiles
             int len = Math.Min(srcLen - srcStart, totalFrames - dstStart);
             if (len <= 0) continue;
             float pan = Math.Clamp(cue.Pan, -1f, 1f);
-            float gain = Math.Clamp(cue.Gain, 0f, 1.5f);
-            float lg = gain * MathF.Sqrt(0.5f * (1f - pan)) / 32768f;
-            float rg = gain * MathF.Sqrt(0.5f * (1f + pan)) / 32768f;
+            float gain = Math.Clamp(cue.Gain, 0f, 1.5f), step = (Math.Clamp(cue.EndGain, 0f, 1.5f) - gain) / srcLen;
+            long offset = (long)(cue.OffsetSec * rate) + srcStart;
+            float lp = MathF.Sqrt(0.5f * (1f - pan)) / 32768f;
+            float rp = MathF.Sqrt(0.5f * (1f + pan)) / 32768f;
             for (int i = 0; i < len; i++)
             {
-                float s = samples[(srcStart + i) % samples.Length];
+                float s = samples[(offset + i) % samples.Length] * (gain + step * (srcStart + i));
                 int di = (dstStart + i) * 2;
-                mix[di] += s * lg;
-                mix[di + 1] += s * rg;
+                mix[di] += s * lp;
+                mix[di + 1] += s * rp;
             }
             mixedCount++;
         }

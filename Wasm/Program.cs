@@ -39,6 +39,10 @@ internal static partial class WasmStudioApi
         ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingCut.Pack(bytes, missionMs.Select(ms => (uint)ms).ToList());
 
     [JSExport]
+    internal static byte[] Clip(byte[] bytes, int fromMs, int toMs) =>
+        ArenaPrototype.MapCompatibility.Tribes.Wire.TribesRecordingCut.Clip(bytes, (uint)fromMs, (uint)toMs);
+
+    [JSExport]
     internal static bool RegisterArchive(string fileName, byte[] data) =>
         Assets.RegisterArchive(fileName, data);
 
