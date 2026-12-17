@@ -170,7 +170,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 }
                 SoundReceived?.Invoke(s);
             });
-            Event(1117, "TargetName", r => { r.Int(7); r.String(); });
+            Event(1117, "TargetName", r => { int key = r.Int(7); targetNames[key] = r.String(); });
             Event(1119, "Voice", r =>
             {
                 var s = Sound("Voice", -1);

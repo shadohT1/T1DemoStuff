@@ -174,7 +174,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         void StaticShape(Fields f, TribesGhost g)
         {
             StaticBase(f, g);
-            if (f.Flag("init")) { DatFile(f, g, GStaticShape); if (f.Flag("sensor")) f.U("key", 7); }
+            if (f.Flag("init")) { DatFile(f, g, GStaticShape); if (f.Flag("sensor")) g.SensorKey = f.U("key", 7); }
         }
 
         void Item(Fields f, TribesGhost g, int group)
@@ -220,6 +220,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         }
 
         // SimPath events, per path: 12 numbers a waypoint (turn and way to the next one, rotation, position).
+        readonly string[] targetNames = new string[128];
         readonly System.Collections.Generic.Dictionary<int, float[]> paths = new System.Collections.Generic.Dictionary<int, float[]>();
 
         // A door or elevator never sends a position: it is so many seconds of its speed along the way from its waypoint to

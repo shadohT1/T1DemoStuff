@@ -71,7 +71,7 @@ const look1 = (over, sensed = [[0, 1 | 2 | 8, 16, 0, 0]], ms = 10) => {
   const cam = { pos: [4, 20, 1.8], firstPerson: true, isRecorderPov: true, hideGhost: 2048, vehicleGhost: -1, focus: men[0], ...over };
   const project = p => { const z = p[0] - 4; return z > 0.35 ? [320 - (p[1] - 20) / z * 320, 240 - (p[2] - 1.8) / z * 320, z] : null; };
   const { tags, target } = R._gameTags.call(field, demoOf(sensed), ms, cam, men, project, 1, 640, 480, 1);
-  return tags.map(t => t.p.clientId + (t.friend ? 'f' : 'e')).join() + '|' + (target ? target.p.name + ' ' + target.damage : '');
+  return tags.map(t => t.p.clientId + (t.friend ? 'f' : 'e')).join() + '|' + (target ? target.name + ' ' + target.damage : '');
 };
 if (look1({}) !== '2049e,2084f|p2049 0.4') fail('markers: ' + look1({}));
 if (look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]) !== '|') fail('sensor contact lost: ' + look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]));
@@ -80,7 +80,7 @@ if (look1({ firstPerson: false }) !== '|' || look1({ observer: true }) !== '|') 
 // What stands in front of 2049: a screen facing the viewer hides them, unless it is seen from behind, lets things
 // through, is destroyed or (a door) has gone up. An item counts as its whole box. The viewer's own vehicle does not.
 const screen = interiorFaces([{ surface: 0, verts: new Float32Array([[0, -2, 0], [0, -2, 4], [0, 2, 4], [0, 2, 0]].flatMap(p => [...p, -1, 0, 0, 0, 0, 0])), indices: [0, 1, 2, 0, 2, 3] }]);
-field._shapes.set('screen', { faces: screen });
+field._shapes.set('screen', { faces: screen, box: screen });
 const put = over => ({ kind: 'Static', shape: 'screen', x: 30, y: 20, z: 0, rotZ: 0, startMs: 0, endMs: 9000, ...over });
 const hides = (over, ms = 10) => { statics = [put(over)]; const seen = look1({}, undefined, ms); statics = []; return seen === '2084f|'; };
 const blocked = { plain: hides({}), behind: hides({ rotZ: Math.PI }), open: hides({ solid: false }), item: hides({ kind: 'Item', rotZ: Math.PI }),
@@ -90,6 +90,12 @@ if (Object.keys(blocked).filter(k => blocked[k]).join() !== 'plain,item,before,s
 field.lastVehicles = [{ ghost: 7, shape: 'screen', x: 30, y: 20, z: 0 }];
 if (look1({}) !== '2084f|' || look1({ vehicleGhost: 7 }) !== '2049e,2084f|p2049 0.4') fail('vehicle in the way');
 field.lastVehicles = [];
+// A fixture of the viewer's team under the crosshair: named, and its own shape is not in the way. Not the other team's,
+// nor before it is known, nor with a building in front; a nearer player goes first.
+const fixtureNamed = (over, ms = 10) => { statics = [].concat(over).map(put); const seen = look1({}, [[0, 0, 0, 0, 0]], ms); statics = []; return seen.split('|')[1]; };
+const gen = { solid: true, targets: [{ ms: 5, team: 0, name: 'Generator' }, { ms: 50, team: 1, name: 'Taken' }], damage: [[0, 0, 0], [20, 0.5, 0]] };
+const named = [fixtureNamed(gen), fixtureNamed(gen, 30), fixtureNamed(gen, 1), fixtureNamed(gen, 60), fixtureNamed([gen, { x: 15 }]), fixtureNamed({ ...gen, y: 30 }), fixtureNamed([{ ...gen, x: 40 }, gen])];
+if (named.join() !== 'Generator 0,Generator 0.5,,,,,Generator 0') fail('fixture under the crosshair: ' + named);
 // Rain: the same drops for the same moment whatever came before, spread over the ball, none nearer than asked, half as
 // many at half strength; a drop falls at twice the wind's speed.
 const { weatherVerts } = g.ReplayRenderer3D.debug;

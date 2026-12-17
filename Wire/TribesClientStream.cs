@@ -8,7 +8,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
     {
         public int Index, Tag, Updates;
         public string Class;
-        public int Team = -1, DataGroup = -1, DataBlock = -1;
+        public int Team = -1, DataGroup = -1, DataBlock = -1, SensorKey = -1;
         public int ControlClient = -1, OwnerClient = -1;
         public int LightCount = -1;
         public bool HasPosition;

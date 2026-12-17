@@ -289,7 +289,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public bool SoundLoops(int soundBlock) =>
             SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileFlags.TryGetValue(p, out int fl) && (fl & 2) != 0;
 
-        void GameBaseData(Fields f) { f.SI("mapFilter", 8); f.S("mapIcon"); f.S("description"); if (VersionMinor >= 2) f.S("v12"); }
+        void GameBaseData(Fields f) { f.SI("mapFilter", 8); _mapIcon = Str(f, "mapIcon"); f.S("description"); if (VersionMinor >= 2) f.S("v12"); }
 
         float ShapeBaseData(Fields f)
         {
@@ -313,6 +313,21 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             ShapeBaseData(f);
             _ambientSound = f.Block("ambient", GSound); f.Flag("translucent");
             if (f.Flag("noCollision")) NoCollision.Add((group, block));
+            Fixtures[(group, block)] = (_mapIcon, f.Description);
+        }
+
+        string _mapIcon;
+        // What the crosshair shows over a station, sensor or turret: its map icon and, without a name of its own, this one.
+        public readonly System.Collections.Generic.Dictionary<(int Group, int Block), (string Icon, string Description)> Fixtures =
+            new System.Collections.Generic.Dictionary<(int, int), (string, string)>();
+
+        // A fixture's name under the crosshair. Null for one the crosshair passes over: only sensors, turrets and what
+        // the server's sensors track (it sends that with its key in their name table) are targets.
+        public string TargetName(TribesGhost g)
+        {
+            if (g.SensorKey < 0 && g.Class != "Sensor" && g.Class != "Turret") return null;
+            string own = g.SensorKey < 0 ? null : targetNames[g.SensorKey];
+            return string.IsNullOrEmpty(own) ? Fixtures.TryGetValue((g.DataGroup, g.DataBlock), out var d) ? d.Description ?? "" : "" : own;
         }
 
         public readonly System.Collections.Generic.HashSet<(int Group, int Block)> NoCollision =

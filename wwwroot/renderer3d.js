@@ -671,6 +671,14 @@
     return { nodes, slots, level, threads, worlds: nodes.map(() => new Float32Array(12)), local: new Float32Array(12) };
   }
 
+  // The shape's own box, last in its file when it has one.
+  function parseShapeBox(buf) {
+    const p = buf.byteLength - 28;
+    if (p < 0 || new DataView(buf).getUint32(p) !== 0x424f5831) return null;
+    const v = new Float32Array(buf.slice(p + 4));
+    return { min: v.slice(0, 3), max: v.slice(3), tris: [] };
+  }
+
   // Optional "MRF1" block: whole-mesh frames of a cel-animated DTS (jet flames). Returns frame timing.
   function parseShapeMorph(buf, p, batches) {
     if (buf.byteLength < p + 13) return null;
@@ -1617,7 +1625,9 @@
         // Load real stock Tribes 1 HUD sprites (Interface.vol / Entities.vol) first via bounded queue
         if (info.hudSprites) {
           const sk = this._sessionKey;
-          for (const [hKey, bmpName] of Object.entries(info.hudSprites)) {
+          // The crosshair's icon over each kind of fixture (GameBase::loadDatFile), by its datablock's own name.
+          const icons = [...new Set((demo.scene?.statics || []).map(s => s.icon).filter(Boolean))].map(i => ['map:' + i, i + '_green.bmp']);
+          for (const [hKey, bmpName] of [...Object.entries(info.hudSprites), ...icons]) {
             this._enqueueAssetFetch({
               token,
               run: () => {
@@ -1776,7 +1786,8 @@
             const uploaded = this._uploadBatches(batches);
             uploaded.anim = anim; // rigid DTS parts + sequences (null for static shapes)
             uploaded.morph = morph; // cel-animated mesh frames (jet flames)
-            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph, faces: shapeFaces(batches, anim) });
+            const faces = shapeFaces(batches, anim);
+            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph, faces, box: parseShapeBox(buf) || faces });
             this.assetStats.shapes = [...this._shapes.values()].filter(Boolean).length;
             for (const b of uploaded) {
               this._queueTexture(b.texName, '', apiKey, token, onUpdate);
@@ -2399,7 +2410,7 @@
         // A destroyed one stops nothing, unless its shape has a wreck to show (StaticBase::onSimCollisionImageQuery).
         if (s.damage?.length && s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][2] === 2 && !mesh.anim?.sequences.has('visibility')) continue;
         const { pos, rot } = staticPlace(s, ms);
-        if (meetsFaces(mesh.faces, pos, rot, a, d, s.kind === 'Item' ? 'box' : 'front')) return true;
+        if (s.kind === 'Item' ? meetsFaces(mesh.box, pos, rot, a, d, 'box') : meetsFaces(mesh.faces, pos, rot, a, d, 'front')) return true;
       }
       for (const v of this.lastVehicles || []) {
         const faces = !own(v) && shapeOf(v.shape)?.faces;
@@ -2408,7 +2419,8 @@
       return false;
     }
 
-    // The markers the game's crosshair draws (Crosshair::AcquireClosestTarget), and the one player whose name it shows.
+    // The markers the game's crosshair draws (Crosshair::AcquireClosestTarget), and the one thing whose name it shows: a
+    // player it marks, or a fixture of the viewer's own team.
     // Only in a player's or pilot's first person view, never an observer's. A player gets a marker while the team's
     // sensors see them and nothing stands between the eye and the top of their box, at any distance. S = HUD scale.
     _gameTags(demo, ms, cam, players, project, sx, cssW, cssH, S) {
@@ -2423,6 +2435,15 @@
       const sensed = cam.isRecorderPov || (teams && team === recTeam) ? scene.sensed : null;
       const now = sensed?.length ? sensed[sampleIndexAt(sensed, ms)] : null;
       let nearest = Infinity;
+      // Whether something w wide and h high with its top at scr is under the crosshair and nearer than the last.
+      const aimedAt = (scr, w, h, x, y, z) => {
+        const px = sx * cssW * 0.5 / scr[2] / S, half = w * px / 2;
+        const dx = Math.abs(scr[0] - cssW * 0.5) / S, dy = (cssH * 0.5 - scr[1]) / S;
+        const dist = hypot3(x - cam.pos[0], y - cam.pos[1], z - cam.pos[2]);
+        if (dx > Math.max(half, 8) || dy < -4 || dy > Math.max(h * px, 12) || dist >= nearest) return null;
+        nearest = dist;
+        return { scr, bar: half >= 1 };
+      };
       for (const p of players) {
         if (p.ghost === cam.hideGhost || (p.mounted && cam.vehicleGhost >= 0)) continue;
         const bit = p.clientId - 2048;
@@ -2437,14 +2458,29 @@
         const own = v => v.ghost === cam.vehicleGhost || (p.mounted && hypot3(v.x - p.x, v.y - p.y, v.z - p.z) < 1);
         if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h], own)) continue;
         out.tags.push({ p, scr, friend: teams && p.team === team });
-        const px = sx * cssW * 0.5 / scr[2] / S, half = w * px / 2;
-        const dx = Math.abs(scr[0] - cssW * 0.5) / S, dy = (cssH * 0.5 - scr[1]) / S;
-        const dist = hypot3(p.x - cam.pos[0], p.y - cam.pos[1], p.z - cam.pos[2]);
-        if (dx > Math.max(half, 8) || dy < -4 || dy > Math.max(h * px, 12) || dist >= nearest) continue;
-        nearest = dist;
-        out.target = { p, damage: half >= 1 ? p.damage : -1 };
+        const aim = aimedAt(scr, w, h, p.x, p.y, p.z);
+        if (aim) out.target = { name: p.name, damage: aim.bar ? p.damage : -1 };
       }
       if (out.target?.damage >= 1) out.target = null;
+      let fixture = null;
+      for (const s of scene.statics || []) {
+        if (!s.targets || ms < s.startMs || ms > s.endMs) continue;
+        const is = s.targets.filter(t => t.ms <= ms).pop();
+        if (!is || is.team !== team) continue;
+        const box = (this._shapes.get((s.shape || '').toLowerCase()) || this._shapes.get((s.shape || '').toLowerCase() + '.dts'))?.box;
+        if (!box) continue;
+        // Its box as the game keeps it: along the world's axes, round the turned one.
+        const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), at = [s.x, s.y, s.z];
+        const corners = Array.from({ length: 8 }, (_, i) => mat3Apply(m, [0, 1, 2].map(k => (i >> k & 1 ? box.max : box.min)[k])));
+        const low = [0, 1, 2].map(k => Math.min(...corners.map(c => c[k]))), high = [0, 1, 2].map(k => Math.max(...corners.map(c => c[k])));
+        const mid = at.map((v, k) => v + (low[k] + high[k]) / 2);
+        const scr = project([mid[0], mid[1], s.z + high[2]]);
+        if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH) continue;
+        const aim = aimedAt(scr, Math.max(high[0] - low[0], high[1] - low[1]), high[2] - low[2], s.x, s.y, s.z);
+        if (aim) fixture = { s, mid, name: is.name, scr, icon: s.icon, damage: aim.bar && s.damage?.length ? s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][1] : -1 };
+      }
+      // Only the nearest is tested for something in the way; then the player behind it, if any, stays named.
+      if (fixture && !this.sightBlocked(scene, ms, cam.pos, fixture.mid, v => v.ghost === cam.vehicleGhost, fixture.s)) out.target = fixture;
       return out;
     }
 
@@ -2608,12 +2644,14 @@
           if (mark) hctx.drawImage(mark, Math.trunc(scr[0] / S) - (mark.width >> 1), Math.trunc(scr[1] / S) - mark.height);
         }
         if (this.showNames === 'game' && target) {
+          const icon = spr('map:' + target.icon); // of a fixture alone, on its own spot
+          if (icon) hctx.drawImage(icon, Math.trunc(target.scr[0] / S) - (icon.width >> 1), Math.trunc(target.scr[1] / S) - icon.height);
           const x = Math.trunc(cssW / S / 2) + 16;
           let y = Math.trunc(cssH / S / 2) + 16;
-          this._pftText(hctx, 'sf_white_7.pft', target.p.name, x, y, '#ffffff');
-          y += ((this._hudFonts.get('sf_white_7.pft') || {}).height || 10) + 4;
+          if (target.name) this._pftText(hctx, 'sf_white_7.pft', target.name, x, y, '#ffffff');
+          if (target.name) y += ((this._hudFonts.get('sf_white_7.pft') || {}).height || 10) + 4;
           if (target.damage >= 0) {
-            const fill = Math.max(Math.trunc((1 - target.damage) * 25), 1);
+            const fill = target.damage < 1 ? Math.max(Math.trunc((1 - target.damage) * 25), 1) : -1;
             hctx.strokeStyle = this._guiColor(0xfb);
             hctx.lineWidth = 1;
             hctx.strokeRect(x + 0.5, y + 0.5, 27, 6);

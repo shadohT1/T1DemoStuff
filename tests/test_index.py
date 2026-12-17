@@ -629,6 +629,46 @@ class IndexTest(unittest.TestCase):
             [2200, 10, 20, 9, 0, 0, 1, 1, 2000], [3000, 10, 20, 9, 0, 0, 1, 2, 1500]])
         self.assertEqual((fixtures[0]["Damage"], fixtures[0]["Solid"]), ([[1000, 0, 0], [3000, 1, 2]], True))
 
+    def test_fixtures_have_the_name_the_crosshair_shows(self):
+        # A station the server's sensors track: at 1 s its key has no name yet, so it goes by its datablock's; at 2 s the
+        # name comes, at 3 s the other team takes it. One without a key is no target.
+        def station(new=(), name=None, team=None):
+            w = BitWriter()
+            w.u(0, 2); w.flag(bool(new) or name is not None)  # no rates; events
+            if new:
+                w.flag(True); w.flag(False); w.u(1112 - 1024, 7); w.u(4, 6); w.u(1, 8); w.u(0, 8)  # the one StaticShape block
+                w.u(0, 8)
+                for text in ("M_station", "Station Supply Unit", "inventory_sta", ""): w.string(text)
+                w.u(0, 8 + 8 + 8 + 8 + 32 + 32 + 16 + 1 + 8 + 2)
+            if name is not None: w.flag(True); w.flag(False); w.u(1117 - 1024, 7); w.u(6, 7); w.string(name)
+            if new or name is not None: w.flag(False)
+            w.flag(False)  # no control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            for index, x, key in new or ((3, None, None),):
+                w.flag(True); w.u(index, 3); w.flag(False)
+                if new: w.u(545, 10)
+                w.flag(team is not None)
+                if team is not None: w.u(team, 4); w.flag(False); w.flag(False)
+                for _ in range(3): w.flag(False)  # shield, threads, fade
+                w.flag(bool(new))
+                if new:
+                    for v in (x, 20, 5, 0, 0, 0): w.f32(v)
+                for _ in range(2): w.flag(False)  # damage, target
+                w.flag(bool(new))
+                if new:
+                    w.u(0, 2); w.flag(key is not None)
+                    if key is not None: w.u(key, 7)
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, station(((3, 10, 6), (4, 50, None)), team=0)), (2000, station(name="Inventory Station")), (3000, station(team=1))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        self.assertEqual([(s["X"], s["Icon"], s["Targets"] and [(t["Ms"], t["Team"], t["Name"]) for t in s["Targets"]]) for s in result["Scene"]["Statics"]], [
+            (10, "M_station", [(1000, 0, "Station Supply Unit"), (2000, 0, "Inventory Station"), (3000, 1, "Inventory Station")]), (50, None, None)])
+
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)

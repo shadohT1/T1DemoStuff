@@ -13,7 +13,9 @@ record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, 
     List<double[]> Moves = null,
     // ms, 0 (whole) to 1, 0 enabled, 1 disabled or 2 destroyed: on each change.
     List<double[]> Damage = null,
-    bool Solid = true); // false: its datablock or item lets everything through
+    bool Solid = true, // false: its datablock or item lets everything through
+    string Icon = null, List<SceneTarget> Targets = null); // for the crosshair: its map icon, and what it is, on each change
+record SceneTarget(uint Ms, int Team, string Name);
 record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples,
     List<double[]> Damage = null); // a player's: ms, then 0 (whole) to 1 (dead), on each change
 record SceneTerrain(string Ted, float OriginX, float OriginY, float VisibleDistance, float HazeDistance);
@@ -1716,6 +1718,10 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         persistedStatics.TryGetValue(skey, out var prev);
                         var damage = isInterior ? null : prev?.Damage ?? new();
                         if (damage != null) AddDamage(damage, g, time);
+                        var targets = prev?.Targets;
+                        if (stream.TargetName(g) is string target && (targets == null || targets[^1].Team != g.Team || targets[^1].Name != target))
+                            (targets ??= new()).Add(new SceneTarget(time, g.Team, target));
+                        string icon = targets != null && stream.Fixtures.TryGetValue((g.DataGroup, g.DataBlock), out var fixture) ? fixture.Icon : null;
                         if (!isInterior && IsDeployableShape(shape))
                         {
                             if (g.DamageState == 2)
@@ -1727,14 +1733,14 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             {
                                 persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                     (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), prev?.StartMs ?? time, uint.MaxValue, turret?.Samples, null, damage, solid);
+                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), prev?.StartMs ?? time, uint.MaxValue, turret?.Samples, null, damage, solid, icon, targets);
                             }
                         }
                         else
                         {
                             persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                 (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, turret?.Samples, null, damage, solid);
+                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, turret?.Samples, null, damage, solid, icon, targets);
                         }
                     }
                 }

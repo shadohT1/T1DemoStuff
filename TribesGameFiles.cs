@@ -836,11 +836,7 @@ sealed class TribesGameFiles
         bool celFlame = Path.GetFileName(normalized).EndsWith("flame.dts", StringComparison.OrdinalIgnoreCase);
         byte[] animated = (celFlame ? TryBuildMorphShapeBinary(plan, matInfo) : null)
             ?? TryBuildAnimatedShapeBinary(plan, matInfo, allowMultiFrame: !celFlame);
-        if (animated != null)
-        {
-            _meshCache[cacheKey] = animated;
-            return animated;
-        }
+        if (animated != null) return _meshCache[cacheKey] = WithBox(animated, plan.Shape.Shape);
 
         var geometry = plan.Geometry;
         // Player/character DTS files store their standing stance in "root"; static structures (inventory stations,
@@ -884,9 +880,16 @@ sealed class TribesGameFiles
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms, Encoding.UTF8, true);
         WriteBatches(bw, batches);
-        byte[] result = ms.ToArray();
-        _meshCache[cacheKey] = result;
-        return result;
+        return _meshCache[cacheKey] = WithBox(ms.ToArray(), plan.Shape.Shape);
+    }
+
+    // Last in the file: "BOX1" and the shape's own box (minimum, maximum), which the game aims at. It is not that of the
+    // drawn faces: a folded turret's is as high as the open one.
+    static byte[] WithBox(byte[] mesh, TribesShape shape)
+    {
+        if (!shape.HasBounds) return mesh;
+        TribesFloat3 a = shape.BoundsMinimum, b = shape.BoundsMaximum;
+        return mesh.Concat(Encoding.ASCII.GetBytes("BOX1")).Concat(new[] { a.X, a.Y, a.Z, b.X, b.Y, b.Z }.SelectMany(BitConverter.GetBytes)).ToArray();
     }
 
     const int MaxMorphTriangles = 600;
