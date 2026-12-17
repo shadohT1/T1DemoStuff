@@ -5,3 +5,10 @@ dist/
 *.mp4
 *.mkv
 *.webm
+
+# Agent guidance and private plans: kept on this PC only
+/AGENTS.md
+/CLAUDE.md
+/PLAN.md
+/Docs/HANDOFF.md
+/Docs/REMAINING.md
