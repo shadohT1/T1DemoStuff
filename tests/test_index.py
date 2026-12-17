@@ -987,6 +987,32 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(actor["Samples"][-1][1:4], [15, 30, 12])
         self.assertEqual(result["Scene"]["Controls"][0][:6], [0, 0, 2, 15, 30, 12])
 
+    def test_sensed_players(self):
+        # The server sends whom the team's sensors see as changes to the bits, so a clip must start with the ones before it.
+        def sees(*changes):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(True)  # no rates or events, control
+            w.u(1, 3); w.flag(False); w.u(1, 32); w.flag(True); w.u(0, 8); w.u(2, 10)  # play screen, the player
+            w.u(0, 2); w.f32(0.5); w.flag(False); w.f32(0.1); w.f32(80.0); w.flag(True); w.flag(False); w.u(64, 7); w.flag(False); w.u(0, 4)
+            w.flag(False); w.flag(False); w.flag(False)  # inventory, two more numbers
+            for word, bits in changes: w.flag(True); w.u(word, 3); w.u(bits, 32)
+            w.flag(False); w.flag(False)  # no ghosts
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((100, scene_and_wire_packets()[0][1]), (1500, sees((0, 5), (3, 1 << 31), (4, 9))), (3000, sees((0, 4))),
+                           (6000, sees())):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        project = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            source, clip = Path(folder) / "a.rec", Path(folder) / "b.rec"
+            source.write_bytes(recording)
+            subprocess.check_call(["dotnet", str(project / "bin/Release/net8.0/T1DemoStudio.dll"), "--clip", str(source), "2", "4", str(clip)])
+            cut = run_index(clip.read_bytes())
+        self.assertIsNone(cut["Warning"])
+        self.assertEqual(run_index(recording)["Scene"].get("Sensed"), [[100, 0, 0, 0, 0], [1500, 5, 0, 0, 1 << 31], [3000, 1, 0, 0, 1 << 31]])
+        self.assertEqual(cut["Scene"]["Sensed"][-2:], [[0, 5, 0, 0, 1 << 31], [1000, 1, 0, 0, 1 << 31]])
+
     def test_kill_prints(self):
         # A kill popup print goes in as its own packet before the first later record and reads back as a bottom print;
         # one after the last record is left out, and every original record is kept unchanged.

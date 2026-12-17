@@ -149,7 +149,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         }
 
         // A packet with only the stream's present control state: the last control sent, with the whole inventory (and
-        // station list) instead of the change since the one before. No move is acknowledged yet.
+        // station list) instead of the change since the one before. No move is acknowledged yet. Who the team's sensors see
+        // is also sent as changes, but only in the play screen: a clip that starts in another one lacks it.
         // ponytail: the commander map's target list is left out; the server refreshes it while that screen is open.
         static TribesBitWriter ControlNow(byte[] src, Layout L, TribesClientStream stream)
         {
@@ -178,7 +179,13 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 }
             b.Flag(false);
             if (stream.GuiMode == TribesClientStream.CommandGuiMode) { b.Int(0, 8); b.Flag(false); }
-            else if (stream.GuiMode == TribesClientStream.PlayGuiMode) { b.Flag(false); b.Flag(false); }
+            else if (stream.GuiMode == TribesClientStream.PlayGuiMode)
+            {
+                b.Flag(false);
+                for (int i = 0; i < stream.VisibleList.Length; i++)
+                    if (stream.VisibleList[i] != 0) { b.Flag(true); b.Int(i, 3); b.UInt(stream.VisibleList[i], 32); }
+                b.Flag(false);
+            }
             b.Flag(false); // no ghosts
             return b;
         }
