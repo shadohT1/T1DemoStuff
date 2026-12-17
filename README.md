@@ -47,7 +47,7 @@ Drop one or more `.rec` files onto the page. When a local Tribes installation is
 2. Select a result to jump there with automatic `-5 s` / `+3 s` clip limits.
 3. Refine with **Set in** / **Set out** and click **Keep clip** to add to the cut list (overlapping ranges merge automatically).
 4. Use **Save cut list** / **Open cut list** to persist cut lists as JSON.
-5. **Export chat (.txt)** downloads the open recording's team and global chat, one line per message with its time.
+5. **Export chat (.txt)** downloads the open recording's team and global chat, one line per message with its time. Sound tags (`~wyes`) stay in the text; the side panel shows them in blue.
 
 Event notes: **Midair**, **Kill**, and **Capture** events come from server reports (mod-dependent). **Death** uses server reports or player ghost state changes. **Trigger** marks local fire-button presses. **Midair mention** matches "midair" / "mid-air" in game text. If an unsupported packet stops world decoding, the studio reports the stop time and continues recovering later messages and input records.
 

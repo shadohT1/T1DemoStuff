@@ -36,6 +36,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 #sidebar #events .team { color: #00ff00; }
 #sidebar #events .global { color: #ffff00; }
 #sidebar #events .alert { color: #ff2020; }
+#events .tag { color: #04c5fc; }
 .title { justify-content: space-between; margin-bottom: 12px; gap: 12px; }
 .title h2 { font-size: 21px; overflow-wrap: anywhere; margin: 0; }
 .strip.compact { margin: 0; }

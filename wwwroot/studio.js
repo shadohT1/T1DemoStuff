@@ -64,7 +64,7 @@ const chatScope = mark => mark.msgType === 3 ? 'Team' : 'Global';
 function chatText(item) {
   const missions = (item.info?.missions || []).map(m => m.name).join(', ');
   return [item.file.name, [missions, 'length ' + clock(item.duration / 1000)].filter(Boolean).join(' · '), '',
-    ...item.marks.filter(isChat).map(m => `[${clock(m.ms / 1000).padStart(7)}] (${chatScope(m)}) ${ReplayRenderer3D.stripWaveTag(m.text)}`), ''].join('\r\n');
+    ...item.marks.filter(isChat).map(m => `[${clock(m.ms / 1000).padStart(7)}] (${chatScope(m)}) ${m.text}`), ''].join('\r\n');
 }
 
 let shown = 120;
@@ -76,13 +76,18 @@ function events() {
       if (kind !== 'All events' && kind !== 'Highlights' && kind !== mark.kind) continue;
       if (search && !(mark.text + ' ' + item.file.name).toLowerCase().includes(search)) continue;
       if (++total > shown) continue;
-      button(box, ReplayRenderer3D.stripWaveTag(mark.text) || mark.text, () => {
+      // The text keeps its ~wsound tags, set apart by colour: they name the voice line or sound played with it.
+      const b = button(box, '', () => {
         if (recorder && demo !== item) return say('Stop the capture before you change recordings.', true);
         select(item); const t = mark.ms / 1000;
         item.start = Math.max(0, t - 5); item.end = Math.min(item.duration / 1000, t + 3);
         el('from').value = item.start.toFixed(2); el('to').value = item.end.toFixed(2); seek(item.start);
-      }, [clock(mark.ms / 1000), isChat(mark) ? chatScope(mark) + ' chat' : mark.kind, library.length > 1 && item.file.name].filter(Boolean).join(' · '))
-        .classList.add(CHAT_CLASS[mark.msgType] || 'server');
+      }, [clock(mark.ms / 1000), isChat(mark) ? chatScope(mark) + ' chat' : mark.kind, library.length > 1 && item.file.name].filter(Boolean).join(' · '));
+      b.classList.add(CHAT_CLASS[mark.msgType] || 'server');
+      for (const part of mark.text.split(/(~[^ ]+)/)) {
+        if (!part.startsWith('~')) { b.append(part); continue; }
+        const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = part; b.append(tag);
+      }
     }
   }
   if (total > shown) button(box, 'Show more (' + (total - shown) + ')', () => { shown += 120; events(); });
