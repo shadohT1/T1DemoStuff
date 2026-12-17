@@ -238,6 +238,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public readonly SortedDictionary<uint, string> Objectives = new SortedDictionary<uint, string>();
         public int ObjectivesVersion;
         public int MissionResets;
+        // What the recorder's team sees on its sensors or by eye, as the server last said: words 0-3 a bit per client id
+        // from 2048 up, words 4-7 one per sensor target. Never cleared, only changed bit by bit.
+        public readonly uint[] VisibleList = new uint[8];
         public int UpdateDelay = 100, PacketSize = 200, MaxUpdateDelay = -1, MaxPacketSize = -1;
 
         delegate void EventReader(TribesBitReader r);
@@ -443,7 +446,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             else if (GuiMode == PlayGuiMode)
             {
                 if (r.Flag()) { r.Int(10); r.Int(10); }
-                while (r.Flag()) { r.Int(3); r.UInt(32); }
+                while (r.Flag()) VisibleList[r.Int(3)] ^= r.UInt(32);
             }
         }
 

@@ -44,7 +44,8 @@ record DemoScene(
     List<SceneShapeSoundSet> ShapeSoundSets,
     List<double[]> SoundRanges,
     List<int[]> FootSounds,
-    List<double[]> Weather); // rain and snow: start ms, end ms, 1 snow or 2 rain, intensity 0-1, wind x, y, z
+    List<double[]> Weather, // rain and snow: start ms, end ms, 1 snow or 2 rain, intensity 0-1, wind x, y, z
+    List<double[]> Sensed); // ms, then 4 words with a bit per client id from 2048 up: whom the recorder's sensors see
 // A shape datablock's named sequence sounds: Files[i] (a SoundFiles index) plays while sequence Sequences[i] runs.
 record SceneShapeSoundSet(string Shape, List<string> Sequences, List<int> Files, List<bool> Loops);
 
@@ -81,6 +82,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public int LastFlags = -1;
         public int LastWeapon = -2;
         public int LastPack = -2;
+        public double LastDamage;
         public int LastVersion = -1;
         public bool HasSample;
         public bool Carrying;
@@ -344,6 +346,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var soundLoops = new List<double[]>();
         var openLoops = new Dictionary<(TribesGhost G, int Key), double[]>();
         var weather = new List<double[]>();
+        var sensed = new List<double[]>();
         var openWeather = new Dictionary<TribesGhost, double[]>();
         // Shape thread runs as [startMs, endMs, ghost, thread, dtsSequence, soundSet, x, y, z, fresh]; the viewer
         // names the DTS sequence from the loaded shape and looks it up in ShapeSoundSets (fresh: started in view).
@@ -713,7 +716,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 tr.Carrying = !tr.Carrying;
                 if (!tr.Actor.Name.StartsWith("Player ")) info.OnCarry(time, tr.Actor.Name, tr.Carrying);
             }
-            bool changed = !tr.HasSample || flags != tr.LastFlags || weapon != tr.LastWeapon || pack != tr.LastPack ||
+            double damage = R2(g.Player.Damage);
+            bool changed = !tr.HasSample || flags != tr.LastFlags || damage != tr.LastDamage || weapon != tr.LastWeapon || pack != tr.LastPack ||
                 Math.Abs(x - tr.LastX) + Math.Abs(y - tr.LastY) + Math.Abs(z - tr.LastZ) > 0.05f ||
                 Math.Abs(yaw - tr.LastYaw) > 0.015f || Math.Abs(pitch - tr.LastPitch) > 0.015f;
             if (g.Player.MoveVersion != tr.MoveVersion)
@@ -734,7 +738,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                             R2(Hermite(tr.LastX, x, tr.MoveVX, g.Player.VX, gap / 1000, u)),
                             R2(Hermite(tr.LastY, y, tr.MoveVY, g.Player.VY, gap / 1000, u)),
                             R2(Hermite(tr.LastZ, z, tr.MoveVZ, g.Player.VZ, gap / 1000, u)),
-                            R3(tr.LastYaw + turn * u), R3(tr.LastPitch + (pitch - tr.LastPitch) * u), tr.LastFlags, tr.LastWeapon, tr.LastPack });
+                            R3(tr.LastYaw + turn * u), R3(tr.LastPitch + (pitch - tr.LastPitch) * u), tr.LastFlags, tr.LastWeapon, tr.LastPack, tr.LastDamage });
                     }
                 }
                 tr.MoveVersion = g.Player.MoveVersion; tr.MoveMs = time;
@@ -743,9 +747,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             if (changed)
             {
                 var (sy, sp) = view ?? (yaw, pitch);
-                tr.Actor.Samples.Add(new[] { (double)time, R2(x), R2(y), R2(z), R3(sy), R3(sp), (double)flags, (double)weapon, (double)pack });
+                tr.Actor.Samples.Add(new[] { (double)time, R2(x), R2(y), R2(z), R3(sy), R3(sp), (double)flags, (double)weapon, (double)pack, damage });
                 tr.LastX = x; tr.LastY = y; tr.LastZ = z; tr.LastYaw = yaw; tr.LastPitch = pitch;
-                tr.LastFlags = flags; tr.LastWeapon = weapon; tr.LastPack = pack; tr.LastMs = time; tr.HasSample = true;
+                tr.LastFlags = flags; tr.LastWeapon = weapon; tr.LastPack = pack; tr.LastDamage = damage; tr.LastMs = time; tr.HasSample = true;
             }
         }
 
@@ -998,6 +1002,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     : (time, -1, -1, 0f, 0f);
                 if (anchors.Count == 0 || anchors[^1] with { T = time } != an) { anchors.Add(an); anchorTimes.Add(time); }
             }
+            if (!sensed.Any() || !stream.VisibleList.Take(4).Select(w => (double)w).SequenceEqual(sensed[^1].Skip(1)))
+                sensed.Add(stream.VisibleList.Take(4).Select(w => (double)w).Prepend(time).ToArray());
             info.Sync(time);
             SyncMissionReset();
             while (pairedDeaths < deathMarks.Count && marks[deathMarks[pairedDeaths].Index].Ms + 600 < time) PairDeath(deathMarks[pairedDeaths++]);
@@ -1942,7 +1948,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var scene = new DemoScene(players, allStatics, actors, controls, skyColor, hazeColor, bounds,
             volumes, palette, terrain, skyDml, sun, weaponShapes, soundFiles, sounds,
             weaponNames, weaponMounts, packShapes, packNames, packMounts, effectShapeSet.ToList(), hudSamples, teamNames, teamScores, explosions, Gravity, missions,
-            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds, weather);
+            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds, weather, sensed);
         return new(end, $"{rec.VersionMajor}.{rec.VersionMinor}", rec.Packets.Count, count, warning,
             marks.OrderBy(m => m.Ms).ToList(), route, scene, info.Finish(end));
     }

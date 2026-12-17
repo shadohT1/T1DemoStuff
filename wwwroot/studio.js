@@ -319,7 +319,7 @@ function draw2D(targetCtx = ctx, w = null, h = null, item = demo, atSec = positi
       colorMode: el('mapColor')?.value || 'team',
       focusTarget: el('focusPlayer')?.value || '-1',
       teamFilter: el('mapTeam')?.value || 'all',
-      showLabels: el('showNames')?.checked !== false && el('showLabels')?.checked !== false,
+      showLabels: el('showNames').value !== 'off' && el('showLabels').value !== 'off',
       dpr
     });
     return;
@@ -575,15 +575,16 @@ el('showHud').onchange = () => {
   if (!renderer3d.showHud && renderer3d.editHud) setEditHudMode(false);
   renderCurrentView();
 };
-el('showLabels').onchange = () => { renderer3d.showLabels = el('showLabels').checked; renderCurrentView(); };
-if (el('showNames')) {
+for (const id of ['showLabels', 'showNames']) {
+  const pick = el(id), saved = 't1studio.' + id;
   try {
-    const savedNames = localStorage.getItem('t1studio.showNames');
-    if (savedNames === '0') { el('showNames').checked = false; renderer3d.showNames = false; }
+    const value = localStorage.getItem(saved);
+    pick.value = value === '0' ? 'off' : ['game', 'always', 'off'].includes(value) ? value : 'game'; // '0' was the old checkbox
   } catch {}
-  el('showNames').onchange = () => {
-    renderer3d.showNames = el('showNames').checked;
-    try { localStorage.setItem('t1studio.showNames', renderer3d.showNames ? '1' : '0'); } catch {}
+  renderer3d[id] = pick.value;
+  pick.onchange = () => {
+    renderer3d[id] = pick.value;
+    try { localStorage.setItem(saved, pick.value); } catch {}
     renderCurrentView();
   };
 }

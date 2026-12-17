@@ -55,6 +55,26 @@ const indoors = (batches, ...at) => {
 if (interiorFaces(sides).tris.filter(t => t[10]).length !== 4) fail('floors and walls');
 const rooms = [indoors(sides, 96, 103, 8), indoors(sides.filter((_, i) => i !== 1), 96, 103, 8), indoors(sides, 120, 103, 8), indoors(sides, 96, 103, 15.5)].join();
 if (rooms !== 'true,false,false,false') fail('indoors: ' + rooms);
+// In-game markers: a player the sensors see, not one they don't, nor one behind a hill; the name of the one under the
+// crosshair with their damage. Nothing outside first person.
+const flat = (x, y, z) => [[x, y], [x + 8, y], [x + 8, y + 8], [x, y + 8]].flatMap(([a, b]) => [a, b, z, 0, 0, 1, 0, 0, 0]);
+const squares = []; for (let x = 0; x < 64; x += 8) for (let y = 0; y < 64; y += 8) squares.push(...flat(x, y, x === 32 && y >= 40 ? 9 : 0));
+const R = g.ReplayRenderer3D.prototype;
+const field = { _interiors: new Map(), _terrainGpu: { cells: [[0, 0]], ground: terrainGround([{ surface: 0, verts: new Float32Array(squares) }]) },
+  _armorMesh: () => null, sightBlocked: R.sightBlocked };
+const man = (clientId, team, x, y, damage = 0) => ({ ghost: clientId, clientId, team, x, y, z: 0, yaw: 0, name: 'p' + clientId, shape: 'larmor.dts', damage });
+const men = [man(2048, 0, 4, 20), man(2049, 1, 60, 20, 0.4), man(2050, 1, 40, 12), man(2051, 0, 60, 60), man(2084, 0, 50, 30)];
+const demoOf = sensed => ({ info: {}, scene: { statics: [], teamNames: ['a', 'b'], sensed } });
+const look1 = (over, sensed = [[0, 1 | 2 | 8, 16, 0, 0]], ms = 10) => {
+  const cam = { pos: [4, 20, 1.8], firstPerson: true, isRecorderPov: true, hideGhost: 2048, vehicleGhost: -1, focus: men[0], ...over };
+  const project = p => { const z = p[0] - 4; return z > 0.35 ? [320 - (p[1] - 20) / z * 320, 240 - (p[2] - 1.8) / z * 320, z] : null; };
+  const { tags, target } = R._gameTags.call(field, demoOf(sensed), ms, cam, men, project, 1, 640, 480, 1);
+  return tags.map(t => t.p.clientId + (t.friend ? 'f' : 'e')).join() + '|' + (target ? target.p.name + ' ' + target.damage : '');
+};
+if (look1({}) !== '2049e,2084f|p2049 0.4') fail('markers: ' + look1({}));
+if (look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]) !== '|') fail('sensor contact lost: ' + look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]]));
+if (look1({}, [[0, 2, 0, 0, 0], [5, 0, 0, 0, 0]], 1) !== '2049e|p2049 0.4') fail('sensor contact before a seek back');
+if (look1({ firstPerson: false }) !== '|' || look1({ observer: true }) !== '|') fail('markers outside first person');
 // Rain: the same drops for the same moment whatever came before, spread over the ball, none nearer than asked, half as
 // many at half strength; a drop falls at twice the wind's speed.
 const { weatherVerts } = g.ReplayRenderer3D.debug;

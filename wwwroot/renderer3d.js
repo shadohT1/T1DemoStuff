@@ -115,6 +115,7 @@
       kind: actor.kind,
       weaponId,
       packId: a.length > 8 ? (a[8] | 0) : -1,
+      damage: a[9] || 0,
       x, y, z, yaw, pitch, vx, vy, vz,
       speed: hypot3(vx, vy, vz),
       dead: !!(flags & 1),
@@ -429,7 +430,8 @@
     return { batches, nextOffset: p };
   }
 
-  // Surface type of every terrain square, from its batch (each square is four vertices, the low corner first).
+  // Surface type and corner heights (counterclockwise) of every terrain square, from its batch (each square is four
+  // vertices, the low corner first). An empty square has no height (NaN).
   function terrainGround(batches) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, step = 0;
     for (const { verts: v } of batches) for (let i = 0; i < v.length; i += 36) {
@@ -438,10 +440,13 @@
     }
     if (!(step > 0)) return null;
     const nx = Math.round((maxX - minX) / step) + 1, ny = Math.round((maxY - minY) / step) + 1;
-    const types = new Uint8Array(nx * ny);
-    for (const { verts: v, surface } of batches) if (surface) for (let i = 0; i < v.length; i += 36)
-      types[Math.round((v[i + 1] - minY) / step) * nx + Math.round((v[i] - minX) / step)] = surface;
-    return { minX, minY, step, nx, ny, types };
+    const types = new Uint8Array(nx * ny), heights = new Float32Array(nx * ny * 4).fill(NaN);
+    for (const { verts: v, surface } of batches) for (let i = 0; i < v.length; i += 36) {
+      const at = Math.round((v[i + 1] - minY) / step) * nx + Math.round((v[i] - minX) / step);
+      types[at] = surface;
+      for (let k = 0; k < 4; k++) heights[at * 4 + k] = v[i + k * 9 + 2];
+    }
+    return { minX, minY, step, nx, ny, types, heights };
   }
 
   // A building's faces: [x0, y0, z0, x1, y1, z1, x2, y2, z2, surface type, is a floor (not a wall)], and their box.
@@ -467,6 +472,21 @@
     const u = ((t[3 + j] - t[6 + j]) * (p[i] - t[6 + i]) + (t[6 + i] - t[3 + i]) * (p[j] - t[6 + j])) / d;
     const w = ((t[6 + j] - t[j]) * (p[i] - t[6 + i]) + (t[i] - t[6 + i]) * (p[j] - t[6 + j])) / d;
     return u < 0 || w < 0 || u + w > 1 ? NaN : u * t[axis] + w * t[3 + axis] + (1 - u - w) * t[6 + axis];
+  }
+
+  // Whether the segment from a to b passes through a face.
+  function crossesFace(t, a, d) {
+    const e1x = t[3] - t[0], e1y = t[4] - t[1], e1z = t[5] - t[2], e2x = t[6] - t[0], e2y = t[7] - t[1], e2z = t[8] - t[2];
+    const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-9) return false;
+    const sx = a[0] - t[0], sy = a[1] - t[1], sz = a[2] - t[2], u = (sx * px + sy * py + sz * pz) / det;
+    if (u < 0 || u > 1) return false;
+    const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+    const v = (d[0] * qx + d[1] * qy + d[2] * qz) / det;
+    if (v < 0 || u + v > 1) return false;
+    const f = (e2x * qx + e2y * qy + e2z * qz) / det;
+    return f > 0 && f < 1;
   }
 
   // The sides of p with no wall, floor or ceiling in the way: bits 1 and 2 along +x and -x, then y and z.
@@ -1000,8 +1020,8 @@
       this.focusClient = -1;
       this.focusTarget = '';
       this.fov = 90;
-      this.showLabels = true;
-      this.showNames = true;
+      this.showLabels = 'game'; // IFF markers and player names: 'game' as the game shows them, 'always' or 'off'
+      this.showNames = 'game';
       this.showHud = true;
       this.editHud = false;
       this.hudLayout = {}; // id -> { dx, dy, hidden }
@@ -1818,7 +1838,7 @@
             const b = cameraBasis(yaw, pitch);
             const eye = this._eyeWorld(target.x, target.y, target.z, target.yaw, target.pitch, target.shape, target.crouching, target.crouching ? 1.2 : 1.75);
             const pos = fp ? eye : sub(eye, mul(b.forward, Math.max(2, d)));
-            cam = { pos, yaw, pitch, hideGhost: fp ? target.ghost : -1, vehicleGhost: -1, firstPerson: fp, label: 'Recorded Observer · ' + target.name, focus: target };
+            cam = { pos, yaw, pitch, hideGhost: fp ? target.ghost : -1, vehicleGhost: -1, firstPerson: fp, observer: true, label: 'Recorded Observer · ' + target.name, focus: target };
           } else {
             const b = cameraBasis(ctrl.yaw, ctrl.pitch);
             const pos = obsMode === 4 ? sub([ctrl.x, ctrl.y, ctrl.z], mul(b.forward, ctrl.orbitDist || 0)) : [ctrl.x, ctrl.y, ctrl.z];
@@ -2223,6 +2243,80 @@
       return near;
     }
 
+    // Whether terrain or a building stands between two points.
+    // ponytail: the game's line of sight also stops at doors, vehicles, items and station or generator shapes.
+    sightBlocked(scene, ms, a, b) {
+      const d = sub(b, a), g = this._terrainGpu?.ground;
+      if (g) {
+        const [ox, oy] = this._terrainGpu.cells[0], tile = this._terrainGpu.tile;
+        const steps = Math.ceil(hypot3(d[0], d[1], d[2]) / (g.step / 4));
+        for (let i = 1; i < steps; i++) {
+          const f = i / steps;
+          const x = (a[0] + d[0] * f - ox - g.minX) / g.step, y = (a[1] + d[1] * f - oy - g.minY) / g.step;
+          let gx = Math.floor(x), gy = Math.floor(y);
+          const u = x - gx, v = y - gy;
+          if (tile) { gx = ((gx % g.nx) + g.nx) % g.nx; gy = ((gy % g.ny) + g.ny) % g.ny; }
+          else if (gx < 0 || gy < 0 || gx >= g.nx || gy >= g.ny) continue;
+          const h = (gy * g.nx + gx) * 4, H = g.heights;
+          if (a[2] + d[2] * f < (H[h] * (1 - u) + H[h + 1] * u) * (1 - v) + (H[h + 3] * (1 - u) + H[h + 2] * u) * v) return true;
+        }
+      }
+      for (const s of scene.statics || []) {
+        if (s.kind !== 'Interior' || ms < s.startMs || ms > s.endMs) continue;
+        const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
+        if (!faces) continue;
+        const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0);
+        const local = v => [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
+        const p = local(sub(a, [s.x, s.y, s.z])), q = local(d);
+        let t0 = 0, t1 = 1; // the part of the segment inside the building's box
+        for (let k = 0; k < 3; k++) {
+          const lo = (faces.min[k] - p[k]) / q[k], hi = (faces.max[k] - p[k]) / q[k];
+          if (q[k]) { t0 = Math.max(t0, Math.min(lo, hi)); t1 = Math.min(t1, Math.max(lo, hi)); }
+          else if (p[k] < faces.min[k] || p[k] > faces.max[k]) t1 = -1;
+        }
+        if (t0 <= t1 && faces.tris.some(t => crossesFace(t, p, q))) return true;
+      }
+      return false;
+    }
+
+    // The markers the game's crosshair draws (Crosshair::AcquireClosestTarget), and the one player whose name it shows.
+    // Only in a player's or pilot's first person view, never an observer's. A player gets a marker while the team's
+    // sensors see them and nothing stands between the eye and the top of their box, at any distance. S = HUD scale.
+    _gameTags(demo, ms, cam, players, project, sx, cssW, cssH, S) {
+      const scene = demo.scene, out = { tags: [], target: null };
+      if (!cam.firstPerson || cam.observer) return out;
+      const recorder = (demo.info?.recorder || '').trim();
+      const recTeam = players.find(p => p.ghost === cam.hideGhost && cam.isRecorderPov)?.team
+        ?? players.find(p => recorder && (p.name || '').trim() === recorder)?.team ?? -1;
+      const team = cam.vehicleGhost < 0 && cam.focus ? cam.focus.team : recTeam;
+      const teams = (scene.teamNames || []).length > 1;
+      // The recording holds the recorder's sensor list alone: it serves the whole team, not the other side's views.
+      const sensed = cam.isRecorderPov || (teams && team === recTeam) ? scene.sensed : null;
+      const now = sensed?.length ? sensed[sampleIndexAt(sensed, ms)] : null;
+      let nearest = Infinity;
+      for (const p of players) {
+        if (p.ghost === cam.hideGhost || (p.mounted && cam.vehicleGhost >= 0)) continue;
+        const bit = p.clientId - 2048;
+        if (sensed && !(now && bit >= 0 && bit < 128 && (now[1 + (bit >> 5)] >>> (bit & 31)) & 1)) continue;
+        const mesh = this._armorMesh(p.shape), back = mesh?.anim && nodeMatrix(mesh.anim, p.actor?._seqBlend?.out, 'dummy midback');
+        const on = back ? add([p.x, p.y, p.z], mat3Apply(tribesEulerMat3(0, 0, p.yaw), [back[3], back[7], back[11]])) : [p.x, p.y, p.z + 1.7];
+        const scr = project([on[0], on[1], on[2] + 0.65]);
+        if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH) continue;
+        // ponytail: the stock armors' collision boxes, by armor size; a mod's own sizes are not in the scene.
+        const [w, h] = /^h/i.test(p.shape) ? [1.6, 2.6] : /^m/i.test(p.shape) ? [1.4, 2.4] : [1, 2.3];
+        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h])) continue;
+        out.tags.push({ p, scr, friend: teams && p.team === team });
+        const px = sx * cssW * 0.5 / scr[2] / S, half = w * px / 2;
+        const dx = Math.abs(scr[0] - cssW * 0.5) / S, dy = (cssH * 0.5 - scr[1]) / S;
+        const dist = hypot3(p.x - cam.pos[0], p.y - cam.pos[1], p.z - cam.pos[2]);
+        if (dx > Math.max(half, 8) || dy < -4 || dy > Math.max(h * px, 12) || dist >= nearest) continue;
+        nearest = dist;
+        out.target = { p, damage: half >= 1 ? p.damage : -1 };
+      }
+      if (out.target?.damage >= 1) out.target = null;
+      return out;
+    }
+
     // Surface type (ts_material.h) of the floor or ground right under a foot at (x, y, z); 0 (soft) when unknown.
     surfaceAt(scene, ms, x, y, z) {
       let best = 0.6, type = -1; // a floor up to 0.6 m off the foot: positions are rounded and interpolated
@@ -2344,7 +2438,7 @@
 
     _guiColor(index) {
       const c = this._guiPalette && this._guiPalette[index];
-      return c || ({ 0xf3: '#ff0000', 0xf8: '#008000', 0xfc: '#00ff00' }[index] || '#00ff00');
+      return c || ({ 0xf3: '#ff0000', 0xf8: '#008000', 0xfb: '#04c5fc', 0xfc: '#00ff00' }[index] || '#00ff00');
     }
 
     _drawHudOverlay(hctx, cssW, cssH, demo, timeSec, ms, cam, basis, sx, sy, hud, livePlayers, scene, isExport) {
@@ -2370,8 +2464,36 @@
         hctx.fillRect(0, 0, cssW, cssH);
       }
 
-      // World Player IFF Chevrons (stock Tribes 1 H_Friend.bmp green / H_Foe.bmp red) and optional floating names
-      if (this.showLabels || this.showNames) {
+      // IFF markers (H_Friend.bmp green / H_Foe.bmp red) and names as the game draws them: the marker's foot on its spot,
+      // and beside the crosshair the name of the player under it over a damage bar.
+      if (this.showLabels === 'game' || this.showNames === 'game') {
+        const S = this._hudScale(cssW, cssH);
+        const { tags, target } = this._gameTags(demo, ms, cam, livePlayers, project, sx, cssW, cssH, S);
+        hctx.save();
+        hctx.imageSmoothingEnabled = false;
+        hctx.scale(S, S);
+        if (this.showLabels === 'game') for (const { scr, friend } of tags) {
+          const mark = spr(friend ? 'friend' : 'foe');
+          if (mark) hctx.drawImage(mark, Math.trunc(scr[0] / S) - (mark.width >> 1), Math.trunc(scr[1] / S) - mark.height);
+        }
+        if (this.showNames === 'game' && target) {
+          const x = Math.trunc(cssW / S / 2) + 16;
+          let y = Math.trunc(cssH / S / 2) + 16;
+          this._pftText(hctx, 'sf_white_7.pft', target.p.name, x, y, '#ffffff');
+          y += ((this._hudFonts.get('sf_white_7.pft') || {}).height || 10) + 4;
+          if (target.damage >= 0) {
+            const fill = Math.max(Math.trunc((1 - target.damage) * 25), 1);
+            hctx.strokeStyle = this._guiColor(0xfb);
+            hctx.lineWidth = 1;
+            hctx.strokeRect(x + 0.5, y + 0.5, 27, 6);
+            hctx.fillStyle = this._guiColor(fill >= 8 ? 0xfc : 0xf3);
+            hctx.fillRect(x + 1, y + 1, fill + 1, 5);
+          }
+        }
+        hctx.restore();
+      }
+      // Always on, for every player in any view, through walls: markers and names over their heads.
+      if (this.showLabels === 'always' || this.showNames === 'always') {
         const viewerTeam = (cam.focus && cam.focus.team >= 0) ? cam.focus.team : -1;
         const imgFriend = spr('friend');
         const imgFoe = spr('foe');
@@ -2384,7 +2506,7 @@
           if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH || scr[2] > 650) continue;
           const isFriendly = viewerTeam >= 0 ? (p.team === viewerTeam) : (p.team === 0);
           const cx = Math.round(scr[0]), cy = Math.round(scr[1]);
-          if (this.showLabels) {
+          if (this.showLabels === 'always') {
             const chevron = isFriendly ? imgFriend : imgFoe;
             if (chevron) {
               hctx.drawImage(chevron, cx - Math.floor(chevron.width / 2), cy - chevron.height - 2);
@@ -2395,9 +2517,9 @@
               hctx.closePath(); hctx.fill();
             }
           }
-          if (this.showNames) {
+          if (this.showNames === 'always') {
             const label = p.hasFlag ? '⚑ ' + p.name : p.name;
-            const ty = this.showLabels ? cy - 16 : cy - 6;
+            const ty = this.showLabels !== 'off' ? cy - 16 : cy - 6;
             hctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
             hctx.fillText(label, cx + 1, ty + 1);
             hctx.fillStyle = p.hasFlag ? '#ffe45e' : (isFriendly ? '#38f444' : '#ff4838');

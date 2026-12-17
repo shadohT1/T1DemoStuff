@@ -441,9 +441,9 @@ sealed class TribesGameFiles
     }
 
     // Stock HUD PFT fonts: chat (system / game+command / chat / team chat), weapon ammo (on / off), then the centre /
-    // bottom print's F0-F2 (FearGuiCenterPrint), and its low-resolution set below 512x384.
+    // bottom print's F0-F2 (FearGuiCenterPrint), and its low-resolution set below 512x384; the crosshair's target name.
     static readonly string[] HudFontNames = { "if_w_10b.pft", "sf_red_10b.pft", "sf_yellow_10b.pft", "if_g_10b.pft", "if_g_8.pft", "if_dg_8.pft",
-        "sf_orange214_10.pft", "sf_orange255_10.pft", "sf_white_9b.pft", "sf_orange_6.pft", "sf_yellow_6.pft", "sf_white_6.pft" };
+        "sf_orange214_10.pft", "sf_orange255_10.pft", "sf_white_9b.pft", "sf_orange_6.pft", "sf_yellow_6.pft", "sf_white_6.pft", "sf_white_7.pft" };
 
     // Glyph metrics of each stock HUD font; the page is served by the texture endpoint as "<font>.000.png".
     public Dictionary<string, HudFontInfo> GetHudFonts(string sessionKey)
