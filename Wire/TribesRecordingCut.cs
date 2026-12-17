@@ -149,8 +149,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         }
 
         // A packet with only the stream's present control state: the last control sent, with the whole inventory (and
-        // station list) instead of the change since the one before. No move is acknowledged yet. Who the team's sensors see
-        // is also sent as changes, but only in the play screen: a clip that starts in another one lacks it.
+        // station list) instead of the change since the one before. No move is acknowledged yet.
         // ponytail: the commander map's target list is left out; the server refreshes it while that screen is open.
         static TribesBitWriter ControlNow(byte[] src, Layout L, TribesClientStream stream)
         {
@@ -179,13 +178,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 }
             b.Flag(false);
             if (stream.GuiMode == TribesClientStream.CommandGuiMode) { b.Int(0, 8); b.Flag(false); }
-            else if (stream.GuiMode == TribesClientStream.PlayGuiMode)
-            {
-                b.Flag(false);
-                for (int i = 0; i < stream.VisibleList.Length; i++)
-                    if (stream.VisibleList[i] != 0) { b.Flag(true); b.Int(i, 3); b.UInt(stream.VisibleList[i], 32); }
-                b.Flag(false);
-            }
+            else if (stream.GuiMode == TribesClientStream.PlayGuiMode) { b.Flag(false); b.Flag(false); }
             b.Flag(false); // no ghosts
             return b;
         }
@@ -310,6 +303,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 if (r.Offset < from && bytes[r.Offset + 4] == 1 && bytes[r.Offset + 5] == 1) dropMoves++;
 
             int p = s;
+            bool sensed = false;
             foreach (var r in rec.Records)
             {
                 if (r.Offset < from || r.Offset >= to) continue;
@@ -331,10 +325,21 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (ack >= 0) SetBits(src, L.Ack, (uint)Math.Max(ack - dropMoves, -1), 32);
                 }
                 var ghosts = L.GhostList.FindAll(g => keep(g.Ghost));
-                if (ghosts.Count < L.GhostList.Count)
+                // Whom the team's sensors see comes as changes, from none seen: the first to come brings the whole list.
+                bool list = !sensed && L.Sensed >= 0;
+                if (list || ghosts.Count < L.GhostList.Count)
                 {
                     var b = new TribesBitWriter();
-                    Copy(b, src, 0, L.Ghosts);
+                    if (list)
+                    {
+                        sensed = true;
+                        Copy(b, src, 0, L.Sensed);
+                        for (int i = 0; i < L.SensedNow.Length; i++)
+                            if (L.SensedNow[i] != 0) { b.Flag(true); b.Int(i, 3); b.UInt(L.SensedNow[i], 32); }
+                        b.Flag(false);
+                        Copy(b, src, L.SensedEnd, L.Ghosts);
+                    }
+                    else Copy(b, src, 0, L.Ghosts);
                     WriteGhosts(b, src, L, ghosts, L.DoneFlag >= 0 && Bit(src, L.DoneFlag));
                     src = b.ToArray();
                 }

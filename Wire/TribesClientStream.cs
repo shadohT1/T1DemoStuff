@@ -239,7 +239,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public int ObjectivesVersion;
         public int MissionResets;
         // What the recorder's team sees on its sensors or by eye, as the server last said: words 0-3 a bit per client id
-        // from 2048 up, words 4-7 one per sensor target. Never cleared, only changed bit by bit.
+        // from 2048 up, words 4-7 one per sensor target. Never cleared, only changed bit by bit, also when the map
+        // changes (in recordings of several maps teammates are nearly always seen that way, and seldom from a fresh start).
         public readonly uint[] VisibleList = new uint[8];
         public int UpdateDelay = 100, PacketSize = 200, MaxUpdateDelay = -1, MaxPacketSize = -1;
 
@@ -286,7 +287,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             public struct EventSpan { public int Header, Body, End, Tag, Seq, SeqAt; public bool Ordered; }
             public struct GhostSpan { public int Start, End; public bool Create; public TribesGhost Ghost; }
-            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
+            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1, Sensed = -1, SensedEnd;
+            public uint[] SensedNow; // VisibleList after the packet
             public bool GhostAlways;
             public readonly List<EventSpan> Events = new List<EventSpan>();
             public readonly List<GhostSpan> GhostList = new List<GhostSpan>();
@@ -446,7 +448,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             else if (GuiMode == PlayGuiMode)
             {
                 if (r.Flag()) { r.Int(10); r.Int(10); }
+                if (Layout != null) Layout.Sensed = r.Position;
                 while (r.Flag()) VisibleList[r.Int(3)] ^= r.UInt(32);
+                if (Layout != null) { Layout.SensedEnd = r.Position; Layout.SensedNow = (uint[])VisibleList.Clone(); }
             }
         }
 

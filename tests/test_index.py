@@ -53,6 +53,14 @@ def message_packet(arguments):
     return w.to_bytes()
 
 
+def write_sensed(w, *changes):
+    # the play screen's control section, without a control object, and changes to whom the team's sensors see
+    w.flag(True); w.u(1, 3); w.flag(False); w.u(1, 32); w.flag(True); w.u(0, 8); w.u(1023, 10)
+    w.flag(False); w.flag(False); w.flag(False)  # inventory, two more numbers
+    for word, bits in changes: w.flag(True); w.u(word, 3); w.u(bits, 32)
+    w.flag(False)
+
+
 def write_flag_image(w, image_type, initial):
     # images block with only image 2 (the flag slot) sent; Type is written as type + 1
     w.flag(True)
@@ -974,7 +982,7 @@ class IndexTest(unittest.TestCase):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 4, 1032); w.u(2, 5); w.string("MInfo"); w.string("Map1")
         ordered(w, 5, 1100); w.u(1, 7)  # PlayerRemove Bea
-        w.flag(False); w.flag(False); w.flag(False)
+        w.flag(False); write_sensed(w, (0, 5), (3, 2)); w.flag(False)
         packets.append((500, w.to_bytes()))
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 6, 1104)  # MissionReset
@@ -988,7 +996,7 @@ class IndexTest(unittest.TestCase):
         packets.append((1100, w.to_bytes()))
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 8, 1107); w.u(0, 12); w.u(0, 5); w.string("Ada blasts nobody.")
-        w.flag(False); w.flag(False)
+        w.flag(False); write_sensed(w, (0, 4))
         w.flag(True); w.flag(False); w.u(0, 3); explosion(w, 1, False); w.flag(False)
         packets.append((1500, w.to_bytes()))
         recording = bytearray(8)
@@ -1015,6 +1023,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual([p["Name"] for p in result["Info"]["Players"]], ["Ada"])
         self.assertEqual([m["Name"] for m in result["Info"]["Missions"]], ["Map2"])
         self.assertEqual([m["Ms"] for m in result["Marks"] if m["Text"] == "Ada blasts nobody."], [500])
+        self.assertEqual(result["Scene"]["Sensed"], [[0, 0, 0, 0, 0], [500, 1, 0, 0, 2]])  # the whole list, not the change
 
     def test_clip_a_time_range(self):
         # 2 to 4 s of a match that went on from 0.1 to 6 s. The player and the recorder's control came before the cut and
@@ -1044,15 +1053,12 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(result["Scene"]["Controls"][0][:6], [0, 0, 2, 15, 30, 12])
 
     def test_sensed_players(self):
-        # The server sends whom the team's sensors see as changes to the bits, so a clip must start with the ones before it.
+        # The server sends whom the team's sensors see as changes to the bits, so a cut must bring the ones before it.
         def sees(*changes):
             w = BitWriter()
-            w.u(0, 2); w.flag(False); w.flag(True)  # no rates or events, control
-            w.u(1, 3); w.flag(False); w.u(1, 32); w.flag(True); w.u(0, 8); w.u(2, 10)  # play screen, the player
-            w.u(0, 2); w.f32(0.5); w.flag(False); w.f32(0.1); w.f32(80.0); w.flag(True); w.flag(False); w.u(64, 7); w.flag(False); w.u(0, 4)
-            w.flag(False); w.flag(False); w.flag(False)  # inventory, two more numbers
-            for word, bits in changes: w.flag(True); w.u(word, 3); w.u(bits, 32)
-            w.flag(False); w.flag(False)  # no ghosts
+            w.u(0, 2); w.flag(False)  # no rates or events
+            write_sensed(w, *changes)
+            w.flag(False)  # no ghosts
             return w.to_bytes()
         recording = bytearray(struct.pack("<II", 2048, 2049))
         for ms, packet in ((100, scene_and_wire_packets()[0][1]), (1500, sees((0, 5), (3, 1 << 31), (4, 9))), (3000, sees((0, 4))),
@@ -1067,7 +1073,7 @@ class IndexTest(unittest.TestCase):
             cut = run_index(clip.read_bytes())
         self.assertIsNone(cut["Warning"])
         self.assertEqual(run_index(recording)["Scene"].get("Sensed"), [[100, 0, 0, 0, 0], [1500, 5, 0, 0, 1 << 31], [3000, 1, 0, 0, 1 << 31]])
-        self.assertEqual(cut["Scene"]["Sensed"][-2:], [[0, 5, 0, 0, 1 << 31], [1000, 1, 0, 0, 1 << 31]])
+        self.assertEqual(cut["Scene"]["Sensed"], [[0, 0, 0, 0, 0], [1000, 1, 0, 0, 1 << 31]])
 
     def test_kill_prints(self):
         # A kill popup print goes in as its own packet before the first later record and reads back as a bottom print;
