@@ -115,6 +115,7 @@
       kind: actor.kind,
       weaponId,
       packId: a.length > 8 ? (a[8] | 0) : -1,
+      damage: actor.damage?.[sampleIndexAt(actor.damage, ms)]?.[1] || 0,
       x, y, z, yaw, pitch, vx, vy, vz,
       speed: hypot3(vx, vy, vz),
       dead: !!(flags & 1),
@@ -263,7 +264,8 @@
   }
 
   function stripWaveTag(text) {
-    return (text || '').replace(/~w[A-Za-z0-9_.\-/]+/g, '').replace(/<[^>]+>/g, '').trim();
+    // As the game's chat display cuts them: an argument runs from its ~ up to the next space, or ~x[...] to the bracket.
+    return (text || '').replace(/~.\[[^\]]*(\]|$)|~[^ ]*( |$)/g, '').replace(/<[^>]+>/g, '').trim();
   }
 
   // The flag status sprites (1.11 .bmp and 1.40 .png) carry no transparency: pure black is the background.
@@ -274,6 +276,22 @@
     for (let i = 0; i < d.length; i += 4) if (d[i] <= 2 && d[i + 1] <= 2 && d[i + 2] <= 2) d[i + 3] = 0;
     g.putImageData(img, 0, 0);
     return createImageBitmap(c);
+  }
+
+  // Where a fixture is: doors and elevators move. fade: 1 solid, 0 gone (an open force field fades out in 2.5 s).
+  function staticPlace(s, ms) {
+    const list = s.moves;
+    if (!list?.length) return { pos: [s.x, s.y, s.z], rot: [s.rotX || 0, s.rotY || 0, s.rotZ || 0], fade: 1 };
+    const a = list[Math.max(0, sampleIndexAt(list, ms))], b = list[list.indexOf(a) + 1];
+    // Updates come every 0.1 to 0.3 s while it moves; the first one after standing still is a jump, as in the game.
+    const f = b && b[0] - a[0] <= 500 ? clamp((ms - a[0]) / (b[0] - a[0]), 0, 1) : 0;
+    const at = k => f ? lerp(a[k], b[k], f) : a[k];
+    const far = clamp((Math.max(ms, a[0]) - a[8]) / 2500, 0, 1);
+    return {
+      pos: [at(1), at(2), at(3)],
+      rot: [4, 5, 6].map(k => f ? lerpAngle(a[k], b[k], f) : a[k]),
+      fade: a[7] === 1 ? 1 - far : a[7] === 2 ? far : 1
+    };
   }
 
   function sampleVehicle(actor, ms) {
@@ -428,7 +446,8 @@
     return { batches, nextOffset: p };
   }
 
-  // Surface type of every terrain square, from its batch (each square is four vertices, the low corner first).
+  // Surface type and corner heights (counterclockwise) of every terrain square, from its batch (each square is four
+  // vertices, the low corner first). An empty square has no height (NaN).
   function terrainGround(batches) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, step = 0;
     for (const { verts: v } of batches) for (let i = 0; i < v.length; i += 36) {
@@ -437,10 +456,13 @@
     }
     if (!(step > 0)) return null;
     const nx = Math.round((maxX - minX) / step) + 1, ny = Math.round((maxY - minY) / step) + 1;
-    const types = new Uint8Array(nx * ny);
-    for (const { verts: v, surface } of batches) if (surface) for (let i = 0; i < v.length; i += 36)
-      types[Math.round((v[i + 1] - minY) / step) * nx + Math.round((v[i] - minX) / step)] = surface;
-    return { minX, minY, step, nx, ny, types };
+    const types = new Uint8Array(nx * ny), heights = new Float32Array(nx * ny * 4).fill(NaN);
+    for (const { verts: v, surface } of batches) for (let i = 0; i < v.length; i += 36) {
+      const at = Math.round((v[i + 1] - minY) / step) * nx + Math.round((v[i] - minX) / step);
+      types[at] = surface;
+      for (let k = 0; k < 4; k++) heights[at * 4 + k] = v[i + k * 9 + 2];
+    }
+    return { minX, minY, step, nx, ny, types, heights };
   }
 
   // A building's faces: [x0, y0, z0, x1, y1, z1, x2, y2, z2, surface type, is a floor (not a wall)], and their box.
@@ -468,16 +490,124 @@
     return u < 0 || w < 0 || u + w > 1 ? NaN : u * t[axis] + w * t[3 + axis] + (1 - u - w) * t[6 + axis];
   }
 
-  // Walls, floor and ceiling all around p.
-  function enclosed(tris, p) {
+  // A shape's faces as it stands at rest: its vertices are kept per part, in that part's own place.
+  function shapeFaces(batches, anim) {
+    return interiorFaces(batches.map(b => {
+      if (!anim || !b.parts) return b;
+      const verts = b.verts.slice();
+      for (let i = 0; i < b.parts.length; i++) {
+        const m = b.parts[i] * 12, v = i * 9, [x, y, z] = [verts[v], verts[v + 1], verts[v + 2]];
+        for (let k = 0; k < 3; k++) verts[v + k] = anim.rest[m + k * 4] * x + anim.rest[m + k * 4 + 1] * y + anim.rest[m + k * 4 + 2] * z + anim.rest[m + k * 4 + 3];
+      }
+      return { ...b, verts };
+    }));
+  }
+
+  // Whether the segment from a along d meets faces standing at pos. how: 'front' for their front sides alone, as the game
+  // tests a shape (CelAnimMesh::collideLine), 'box' for just their box, as it tests an item.
+  function meetsFaces(faces, pos, rot, a, d, how = '') {
+    const { min, max, tris } = faces;
+    const near = faces.reach ??= Math.hypot(...min.map((c, i) => Math.max(Math.abs(c), Math.abs(max[i]))));
+    const ax = a[0] - pos[0], ay = a[1] - pos[1], az = a[2] - pos[2];
+    const f = clamp(-(ax * d[0] + ay * d[1] + az * d[2]) / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1), 0, 1);
+    if (!(hypot3(ax + d[0] * f, ay + d[1] * f, az + d[2] * f) <= near)) return false;
+    const m = tribesEulerMat3(...rot);
+    const local = v => [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
+    const p = local([ax, ay, az]), q = local(d);
+    let t0 = 0, t1 = 1; // the part of the segment inside the box
+    for (let k = 0; k < 3; k++) {
+      const lo = (min[k] - p[k]) / q[k], hi = (max[k] - p[k]) / q[k];
+      if (q[k]) { t0 = Math.max(t0, Math.min(lo, hi)); t1 = Math.min(t1, Math.max(lo, hi)); }
+      else if (p[k] < min[k] || p[k] > max[k]) t1 = -1;
+    }
+    return t0 <= t1 && (how === 'box' || tris.some(t => crossesFace(t, p, q, how === 'front')));
+  }
+
+  // Whether the segment from a to a + d passes through a face (front: from its front side).
+  function crossesFace(t, a, d, front = false) {
+    const e1x = t[3] - t[0], e1y = t[4] - t[1], e1z = t[5] - t[2], e2x = t[6] - t[0], e2y = t[7] - t[1], e2z = t[8] - t[2];
+    const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (front ? det < 1e-9 : Math.abs(det) < 1e-9) return false;
+    const sx = a[0] - t[0], sy = a[1] - t[1], sz = a[2] - t[2], u = (sx * px + sy * py + sz * pz) / det;
+    if (u < 0 || u > 1) return false;
+    const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+    const v = (d[0] * qx + d[1] * qy + d[2] * qz) / det;
+    if (v < 0 || u + v > 1) return false;
+    const f = (e2x * qx + e2y * qy + e2z * qz) / det;
+    return f > 0 && f < 1;
+  }
+
+  // The sides of p with no wall, floor or ceiling in the way: bits 1 and 2 along +x and -x, then y and z.
+  function openSides(tris, p) {
     let open = 63;
     for (const t of tris) for (let axis = 0; axis < 3; axis++) {
       if (!(open >> (2 * axis) & 3)) continue;
       const at = faceOnAxis(t, axis, p);
       if (at > p[axis]) open &= ~(1 << (2 * axis)); else if (at < p[axis]) open &= ~(2 << (2 * axis));
-      if (!open) return true;
+      if (!open) return 0;
     }
-    return false;
+    return open;
+  }
+
+  // Rain and snow (Snowfall::Image): drops fall at the wind's speed inside a ball round the camera and are drawn as flat
+  // shapes, without haze or light. Where each one is follows from the time alone, so a paused, sought or exported frame
+  // shows the same weather. w = the scene's weather entry. Returns triangles in the fx shader's layout.
+  // ponytail: a flake's drift is a steady sway of the stock ±5 m/s, not its random jumps.
+  const DROPS = 4096, FX_STRIDE = 9;
+  const hash01 = n => { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); };
+  let dropSeeds, dropVerts;
+  function weatherVerts(w, ms, cam, basis, near) {
+    const rain = w[2] === 2, R = rain ? 110 : 200, box = 2 * R, t = ms / 1000, fall = rain ? 2 : 1;
+    dropSeeds ||= Float32Array.from({ length: DROPS * 3 }, (_, i) => hash01(i + 1));
+    dropVerts ||= new Float32Array(DROPS * 12 * FX_STRIDE);
+    // The stock count is for the ball; drops are spread over the cube around it, which holds 6/π times as many.
+    const count = Math.min(DROPS, Math.round((rain ? 2048 : 1024) * w[3] * 6 / Math.PI));
+    const grey = rain ? 170 / 255 : 1, alpha = rain ? 0.55 : 1;
+    const { right, up, forward } = basis, [cx, cy, cz] = cam.pos;
+    const len = hypot3(w[4], w[5], 1), dir = [w[4] / len, w[5] / len, -1 / len];
+    const side = cross(forward, dir);
+    const out = dropVerts;
+    let o = 0;
+    const vert = (x, y, z) => {
+      out[o] = x; out[o + 1] = y; out[o + 2] = z; out[o + 3] = out[o + 4] = 0.5;
+      out[o + 5] = out[o + 6] = out[o + 7] = grey; out[o + 8] = alpha; o += FX_STRIDE;
+    };
+    for (let i = 0; i < count; i++) {
+      const a = dropSeeds[i * 3], b = dropSeeds[i * 3 + 1], c = dropSeeds[i * 3 + 2];
+      // Offset from the camera, wrapped into the cube; the drop itself stays put in the world as the camera moves.
+      let x = a * box + w[4] * fall * t - cx, y = b * box + w[5] * fall * t - cy, z = c * box + w[6] * fall * t - cz;
+      if (!rain) {
+        const f = 2 + a * 2, g = 5 / f;
+        x += g * Math.sin(f * t + b * 6.28); y += g * Math.sin(f * t + c * 6.28); z += g * Math.sin(f * t + a * 6.28);
+      }
+      x -= Math.floor((x + R) / box) * box; y -= Math.floor((y + R) / box) * box; z -= Math.floor((z + R) / box) * box;
+      const depth = x * forward[0] + y * forward[1] + z * forward[2];
+      if (depth < near || x * x + y * y + z * z > R * R) continue;
+      x += cx; y += cy; z += cz;
+      if (rain) {
+        // A kite 2.25 m long and 0.15 m wide, thin end up. Not the engine's: never thinner than a pixel of the game's
+        // 640 wide screen, as antialiasing at today's sizes fades the far ones out.
+        const half = Math.max(0.075, depth / 640);
+        const ex = x + dir[0] * 2, ey = y + dir[1] * 2, ez = z + dir[2] * 2;
+        for (const s of [-half, half]) {
+          vert(x, y, z);
+          vert(ex + side[0] * s, ey + side[1] * s, ez + side[2] * s);
+          vert(x + dir[0] * 2.25, y + dir[1] * 2.25, z + dir[2] * 2.25);
+        }
+        continue;
+      }
+      // Six points round the flake, 0.3 to 0.75 m: a star or a hexagon near by, one triangle beyond 150 m.
+      const m = 0.3 + 0.45 * i / count;
+      const p = (r, u) => vert(x + (right[0] * r * 0.86 + up[0] * u) * m, y + (right[1] * r * 0.86 + up[1] * u) * m, z + (right[2] * r * 0.86 + up[2] * u) * m);
+      p(0, 1); p(1, -0.5); p(-1, -0.5);
+      if (depth > 150) continue;
+      p(0, -1); p(-1, 0.5); p(1, 0.5);
+      if ((i & 3) === 0) continue;
+      p(0, 1); p(1, 0.5); p(1, -0.5);
+      p(0, 1); p(-1, 0.5); p(-1, -0.5);
+    }
+    return out.subarray(0, o);
   }
 
   // Optional "ANM1" block after a shape's batches (see TribesGameFiles.TryBuildAnimatedShapeBinary):
@@ -518,7 +648,35 @@
       for (let f = 0; f < frameCount; f++) frames.push(readF(n));
       if (!sequences.has(name)) sequences.set(name, { name, duration, cyclic, frames });
     }
-    return { parts, nodes, rest, sequences, seqNames, scratch: new Float32Array(n) };
+    return { parts, nodes, rest, sequences, seqNames, scratch: new Float32Array(n), turret: parseTurret(dv, p, parts, nodeCount - 1) };
+  }
+
+  // Optional "TRE1" block after the sequences: a turret's node tree and what each of its threads moves.
+  function parseTurret(dv, p, parts, mounts) {
+    if (dv.byteLength < p + 4 || dv.getUint32(p) !== 0x54524531) return null;
+    p += 4;
+    const u16 = () => { p += 2; return dv.getUint16(p - 2, true); };
+    const f32 = count => { const a = new Float32Array(count); for (let i = 0; i < count; i++, p += 4) a[i] = dv.getFloat32(p, true); return a; };
+    const nodes = Array.from({ length: u16() }, () => { const parent = (u16() << 16) >> 16; return { parent, rest: f32(12) }; });
+    const slots = Array.from({ length: parts }, () => ({ node: u16(), at: f32(3) }));
+    for (let i = 0; i < mounts; i++) slots.push({ node: u16(), at: [0, 0, 0] });
+    const [low, high] = f32(2), threads = new Map();
+    for (let n = dv.getUint8(p++); n > 0; n--) {
+      let name = '';
+      for (let len = u16(); len > 0; len--) name += String.fromCharCode(dv.getUint8(p++));
+      const duration = f32(1)[0], frames = u16(), moved = new Map();
+      for (let m = u16(); m > 0; m--) moved.set(u16(), f32(frames * 12));
+      threads.set(name, { duration, frames, moved, drawn: new Uint8Array(dv.buffer.slice(p, p += frames * parts)) });
+    }
+    return { nodes, slots, low, high, threads, worlds: nodes.map(() => new Float32Array(12)), local: new Float32Array(12) };
+  }
+
+  // The shape's own box, last in its file when it has one.
+  function parseShapeBox(buf) {
+    const p = buf.byteLength - 28;
+    if (p < 0 || new DataView(buf).getUint32(p) !== 0x424f5831) return null;
+    const v = new Float32Array(buf.slice(p + 4));
+    return { min: v.slice(0, 3), max: v.slice(3), tris: [] };
   }
 
   // Optional "MRF1" block: whole-mesh frames of a cel-animated DTS (jet flames). Returns frame timing.
@@ -648,6 +806,62 @@
       if (s && s.cyclic) return samplePose(anim, name, timeSec);
     }
     return null;
+  }
+
+  // Where a turret's threads stand at ms (0-1 each), as the game runs them: it opens over its power sequence with the
+  // barrel level, plays its fire sequence from the start at each shot and holds its end, and to close turns back to 0
+  // first, then runs power backward. One without a power sequence (deployed) only turns and aims, and shows no shot.
+  // The aim comes several times a second and the game jumps to each; here it glides over the last 250 ms before one.
+  function turretThreads(turret, list, ms) {
+    const i = Math.max(0, sampleIndexAt(list, ms)), a = list[i], b = list[i + 1];
+    const raised = rad => turret.high === turret.low ? 0.5 : clamp((rad - turret.low) / (turret.high - turret.low), 0, 1);
+    const up = s => s[6] ? raised(s[2]) : s[2];
+    let [, rot, , state, since, shot] = a, elevate = up(a);
+    const f = b ? clamp(1 - (b[0] - ms) / Math.min(250, Math.max(1, b[0] - a[0])), 0, 1) : 0;
+    if (f > 0) {
+      rot += (b[1] - rot - Math.round(b[1] - rot)) * f;
+      rot -= Math.floor(rot);
+      elevate += (up(b) - elevate) * f;
+    }
+    const power = turret.threads.get('power'), fire = turret.threads.get('fire');
+    const run = (thread, from) => clamp((ms - from) / 1000 / Math.max(0.001, thread.duration), 0, 1);
+    if (!power) return { deploy: 1, turn: rot, elevate };
+    if (state === 3 && fire) return { fire: run(fire, shot), turn: rot, elevate };
+    const open = state === 3 ? 1 : state === 2 ? run(power, since) : a[1] !== 0 ? 1 : 1 - run(power, since);
+    return { power: open, turn: rot, elevate: raised(0) };
+  }
+
+  // The pose those threads give: each node follows the first of them that moves it, else its default transform.
+  function turretPose(anim, list, ms) {
+    const t = anim.turret, at = turretThreads(t, list, ms), out = anim.scratch, l = t.local;
+    const on = [...t.threads].filter(([name]) => at[name] != null).map(([name, th]) => {
+      const x = at[name] * (th.frames - 1), k = Math.min(th.frames - 2, Math.floor(x));
+      return { th, k, f: x - k };
+    });
+    t.nodes.forEach((node, n) => {
+      const by = on.find(o => o.th.moved.has(n));
+      let m = node.rest;
+      if (by) {
+        const keys = by.th.moved.get(n), o = by.k * 12;
+        for (let j = 0; j < 12; j++) l[j] = keys[o + j] + (keys[o + 12 + j] - keys[o + j]) * by.f;
+        m = l;
+      }
+      const w = t.worlds[n], p = node.parent < 0 ? null : t.worlds[node.parent];
+      if (!p) w.set(m);
+      else for (let r = 0; r < 12; r += 4) for (let c = 0; c < 4; c++)
+        w[r + c] = p[r] * m[c] + p[r + 1] * m[4 + c] + p[r + 2] * m[8 + c] + (c === 3 ? p[r + 3] : 0);
+    });
+    out.set(anim.rest);
+    const show = on[0]; // power, fire or deploy: the parts a shot shows (its flash) and hides
+    t.slots.forEach(({ node, at: v }, s) => {
+      const w = t.worlds[node], o = s * 12;
+      if (s < anim.parts && !show.th.drawn[Math.round(show.k + show.f) * anim.parts + s]) { out.fill(0, o, o + 12); return; }
+      for (let r = 0; r < 12; r += 4) {
+        out[o + r] = w[r]; out[o + r + 1] = w[r + 1]; out[o + r + 2] = w[r + 2];
+        out[o + r + 3] = w[r + 3] + w[r] * v[0] + w[r + 1] * v[1] + w[r + 2] * v[2];
+      }
+    });
+    return out;
   }
 
   // A recording that changes map carries each mission's scene (scene.missions, each from its startMs on): the one in
@@ -939,8 +1153,8 @@
       this.focusClient = -1;
       this.focusTarget = '';
       this.fov = 90;
-      this.showLabels = true;
-      this.showNames = true;
+      this.showLabels = 'game'; // IFF markers and player names: 'game' as the game shows them, 'always' or 'off'
+      this.showNames = 'game';
       this.showHud = true;
       this.editHud = false;
       this.hudLayout = {}; // id -> { dx, dy, hidden }
@@ -1413,7 +1627,9 @@
         // Load real stock Tribes 1 HUD sprites (Interface.vol / Entities.vol) first via bounded queue
         if (info.hudSprites) {
           const sk = this._sessionKey;
-          for (const [hKey, bmpName] of Object.entries(info.hudSprites)) {
+          // The crosshair's icon over each kind of fixture (GameBase::loadDatFile), by its datablock's own name.
+          const icons = [...new Set((demo.scene?.statics || []).map(s => s.icon).filter(Boolean))].map(i => ['map:' + i, i + '_green.bmp']);
+          for (const [hKey, bmpName] of [...Object.entries(info.hudSprites), ...icons]) {
             this._enqueueAssetFetch({
               token,
               run: () => {
@@ -1572,7 +1788,8 @@
             const uploaded = this._uploadBatches(batches);
             uploaded.anim = anim; // rigid DTS parts + sequences (null for static shapes)
             uploaded.morph = morph; // cel-animated mesh frames (jet flames)
-            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph });
+            const faces = shapeFaces(batches, anim);
+            this._shapes.set(dts.toLowerCase(), { batches: uploaded, anim, morph, faces, box: parseShapeBox(buf) || faces });
             this.assetStats.shapes = [...this._shapes.values()].filter(Boolean).length;
             for (const b of uploaded) {
               this._queueTexture(b.texName, '', apiKey, token, onUpdate);
@@ -1737,7 +1954,19 @@
             hideGhost: ctrl.ghost, vehicleGhost: -1, firstPerson: true, isRecorderPov: true,
             label: 'Recorded (1st Person)' + (focus ? ' · ' + focus.name : ''),
             focus
-          };        } else if (ctrl.kind === 2) {
+          };
+        } else if (ctrl.kind === 3) {
+          // The turret the recorder steers, seen from its "dummy eye" (Turret::getEyeTransform).
+          const s = (demo.scene.statics || []).find(s => s.turret && hypot3(s.x - ctrl.x, s.y - ctrl.y, s.z - ctrl.z) < 0.1 && ms >= s.startMs && ms <= s.endMs);
+          const anim = s && (this._shapes.get(s.shape.toLowerCase()) || this._shapes.get(s.shape.toLowerCase() + '.dts'))?.anim;
+          const eye = anim?.turret && nodeMatrix(anim, turretPose(anim, s.turret, ms), 'dummy eye');
+          cam = {
+            pos: add([ctrl.x, ctrl.y, ctrl.z], eye ? mat3Apply(tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), [eye[3], eye[7], eye[11]]) : [0, 0, 1.5]),
+            yaw: ctrl.yaw, pitch: ctrl.pitch,
+            hideGhost: -1, vehicleGhost: -1, turret: s, firstPerson: true, isRecorderPov: true,
+            label: 'Recorded Turret', focus
+          };
+        } else if (ctrl.kind === 2) {
           const b = cameraBasis(ctrl.yaw, ctrl.pitch);
           const pos = add(add([ctrl.x, ctrl.y, ctrl.z + 1.95], mul(b.forward, 1.35)), mul(b.up, 0.25));
           cam = {
@@ -1757,7 +1986,7 @@
             const b = cameraBasis(yaw, pitch);
             const eye = this._eyeWorld(target.x, target.y, target.z, target.yaw, target.pitch, target.shape, target.crouching, target.crouching ? 1.2 : 1.75);
             const pos = fp ? eye : sub(eye, mul(b.forward, Math.max(2, d)));
-            cam = { pos, yaw, pitch, hideGhost: fp ? target.ghost : -1, vehicleGhost: -1, firstPerson: fp, label: 'Recorded Observer · ' + target.name, focus: target };
+            cam = { pos, yaw, pitch, hideGhost: fp ? target.ghost : -1, vehicleGhost: -1, firstPerson: fp, observer: true, label: 'Recorded Observer · ' + target.name, focus: target };
           } else {
             const b = cameraBasis(ctrl.yaw, ctrl.pitch);
             const pos = obsMode === 4 ? sub([ctrl.x, ctrl.y, ctrl.z], mul(b.forward, ctrl.orbitDist || 0)) : [ctrl.x, ctrl.y, ctrl.z];
@@ -1868,7 +2097,8 @@
 
     // pose: per-part matrices from samplePose() (rigid DTS meshes default to their rest "root" pose),
     // or a frame index from morphFrame() for cel-animated meshes.
-    _drawTexturedMesh(batches, pos, rotMat3, skin = '', tint = [1, 1, 1], pose = null) {
+    // fade below 1 draws the whole shape see-through.
+    _drawTexturedMesh(batches, pos, rotMat3, skin = '', tint = [1, 1, 1], pose = null, fade = 1) {
       const { gl, texU } = this.gpu;
       const normSkin = (skin && skin.toLowerCase() !== 'base') ? skin.toLowerCase() : '';
       const frame = typeof pose === 'number' ? pose : -1;
@@ -1877,9 +2107,9 @@
       let boundUniforms = false;
       let deferredPose = null;
       for (const b of batches) {
-        if (b.flags & 6) {
+        if (b.flags & 6 || fade < 1) {
           if (pose && !deferredPose) deferredPose = pose.slice();
-          this._translucentDraws.push({ b, pos, rotMat3, normSkin, tint, pose: deferredPose, parts: batches.anim ? batches.anim.parts : 0, frame });
+          this._translucentDraws.push({ b, pos, rotMat3, normSkin, tint, pose: deferredPose, parts: batches.anim ? batches.anim.parts : 0, frame, fade });
           continue;
         }
         if (!boundUniforms) {
@@ -2009,7 +2239,7 @@
     }
 
     _drawFirstPersonWeapon(cam, basis, sx, sy, sunDir, sunCol, ambCol, hazeCol, fogStart, fogEnd, hud, scene, timeSec) {
-      if (!cam.firstPerson || cam.vehicleGhost >= 0) return;
+      if (!cam.firstPerson || cam.vehicleGhost >= 0 || cam.turret) return;
       const focus = cam.focus;
       if (focus && (focus.dead || focus.mounted)) return;
       const recPov = !!cam.isRecorderPov;
@@ -2136,7 +2366,7 @@
         if (!faces) continue;
         const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), dx = x - s.x, dy = y - s.y, dz = z - s.z;
         const p = [0, 3, 6].map(i => m[i] * dx + m[i + 1] * dy + m[i + 2] * dz);
-        if (p.every((c, i) => c > faces.min[i] - 1 && c < faces.max[i] + 1)) out.push({ tris: faces.tris, p });
+        if (p.every((c, i) => c > faces.min[i] - 1 && c < faces.max[i] + 1)) out.push({ tris: faces.tris, p, min: faces.min, max: faces.max });
       }
       return out;
     }
@@ -2144,7 +2374,128 @@
     // Deep inside a building, where the game nearly mutes rain and snow (InteriorShape::getWeatherDistance).
     // ponytail: the game asks the building's BSP leaf whether it can see out; here the six straight lines out do.
     indoors(scene, ms, x, y, z) {
-      return this._buildingsAt(scene, ms, x, y, z).some(b => enclosed(b.tris, b.p));
+      return this._buildingsAt(scene, ms, x, y, z).some(b => !openSides(b.tris, b.p));
+    }
+
+    // How far from the camera rain and snow start (Snowfall::processQuery): 2 m, but inside a building only past its
+    // edge on the open sides, and not at all (Infinity) where it is closed in.
+    _weatherNear(scene, ms, pos) {
+      let near = 2;
+      for (const { tris, p, min, max } of this._buildingsAt(scene, ms, ...pos)) {
+        const open = openSides(tris, p);
+        if (!open) return Infinity;
+        for (let a = 0; a < 3; a++) {
+          if (open >> (2 * a) & 1) near = Math.max(near, max[a] - p[a]);
+          if (open >> (2 * a) & 2) near = Math.max(near, p[a] - min[a]);
+        }
+      }
+      return near;
+    }
+
+    // Whether terrain, a building, a fixture or a vehicle stands between two points (SimContainer::findLOS). Not the
+    // fixtures in skip (the one looked at, the turret looked from), nor the vehicles told apart by own.
+    // ponytail: shapes are tested as they stand at rest, not with a turret's barrel turned or a station at work.
+    sightBlocked(scene, ms, a, b, own = () => false, skip = []) {
+      const d = sub(b, a), g = this._terrainGpu?.ground;
+      if (g) {
+        const [ox, oy] = this._terrainGpu.cells[0], tile = this._terrainGpu.tile;
+        const steps = Math.ceil(hypot3(d[0], d[1], d[2]) / (g.step / 4));
+        for (let i = 1; i < steps; i++) {
+          const f = i / steps;
+          const x = (a[0] + d[0] * f - ox - g.minX) / g.step, y = (a[1] + d[1] * f - oy - g.minY) / g.step;
+          let gx = Math.floor(x), gy = Math.floor(y);
+          const u = x - gx, v = y - gy;
+          if (tile) { gx = ((gx % g.nx) + g.nx) % g.nx; gy = ((gy % g.ny) + g.ny) % g.ny; }
+          else if (gx < 0 || gy < 0 || gx >= g.nx || gy >= g.ny) continue;
+          const h = (gy * g.nx + gx) * 4, H = g.heights;
+          if (a[2] + d[2] * f < (H[h] * (1 - u) + H[h + 1] * u) * (1 - v) + (H[h + 3] * (1 - u) + H[h + 2] * u) * v) return true;
+        }
+      }
+      const shapeOf = name => { const k = (name || '').toLowerCase(); return this._shapes.get(k) || this._shapes.get(k + '.dts'); };
+      for (const s of scene.statics || []) {
+        if (skip.includes(s) || s.solid === false || ms < s.startMs || ms > s.endMs) continue;
+        if (s.kind === 'Interior') {
+          const faces = this._interiors.get((s.shape || '').toLowerCase())?.faces;
+          if (faces && meetsFaces(faces, [s.x, s.y, s.z], [s.rotX || 0, s.rotY || 0, s.rotZ || 0], a, d)) return true;
+          continue;
+        }
+        const mesh = shapeOf(s.shape);
+        if (!mesh?.faces) continue;
+        // A destroyed one stops nothing, unless its shape has a wreck to show (StaticBase::onSimCollisionImageQuery).
+        if (s.damage?.length && s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][2] === 2 && !mesh.anim?.sequences.has('visibility')) continue;
+        const { pos, rot } = staticPlace(s, ms);
+        if (s.kind === 'Item' ? meetsFaces(mesh.box, pos, rot, a, d, 'box') : meetsFaces(mesh.faces, pos, rot, a, d, 'front')) return true;
+      }
+      for (const v of this.lastVehicles || []) {
+        const faces = !own(v) && shapeOf(v.shape)?.faces;
+        if (faces && meetsFaces(faces, [v.x, v.y, v.z], [v.rotX || 0, v.rotY || 0, v.rotZ || 0], a, d, 'front')) return true;
+      }
+      return false;
+    }
+
+    // The markers the game's crosshair draws (Crosshair::AcquireClosestTarget), and the one thing whose name it shows: a
+    // player it marks, or a fixture of the viewer's own team.
+    // Only in a player's or pilot's first person view, never an observer's. A player gets a marker while the team's
+    // sensors see them and nothing stands between the eye and the top of their box, at any distance. S = HUD scale.
+    _gameTags(demo, ms, cam, players, project, sx, cssW, cssH, S) {
+      const scene = demo.scene, out = { tags: [], target: null };
+      if (!cam.firstPerson || cam.observer) return out;
+      const recorder = (demo.info?.recorder || '').trim();
+      const recTeam = players.find(p => p.ghost === cam.hideGhost && cam.isRecorderPov)?.team
+        ?? players.find(p => recorder && (p.name || '').trim() === recorder)?.team ?? -1;
+      const team = cam.vehicleGhost < 0 && cam.focus ? cam.focus.team : recTeam;
+      const teams = (scene.teamNames || []).length > 1;
+      // The recording holds the recorder's sensor list alone: it serves the whole team, not the other side's views.
+      const sensed = cam.isRecorderPov || (teams && team === recTeam) ? scene.sensed : null;
+      const now = sensed?.length ? sensed[sampleIndexAt(sensed, ms)] : null;
+      let nearest = Infinity;
+      // Whether something w wide and h high with its top at scr is under the crosshair and nearer than the last.
+      const aimedAt = (scr, w, h, x, y, z) => {
+        const px = sx * cssW * 0.5 / scr[2] / S, half = w * px / 2;
+        const dx = Math.abs(scr[0] - cssW * 0.5) / S, dy = (cssH * 0.5 - scr[1]) / S;
+        const dist = hypot3(x - cam.pos[0], y - cam.pos[1], z - cam.pos[2]);
+        if (dx > Math.max(half, 8) || dy < -4 || dy > Math.max(h * px, 12) || dist >= nearest) return null;
+        nearest = dist;
+        return { scr, bar: half >= 1 };
+      };
+      for (const p of players) {
+        if (p.ghost === cam.hideGhost || (p.mounted && cam.vehicleGhost >= 0)) continue;
+        const bit = p.clientId - 2048;
+        if (sensed && !(now && bit >= 0 && bit < 128 && (now[1 + (bit >> 5)] >>> (bit & 31)) & 1)) continue;
+        const mesh = this._armorMesh(p.shape), back = mesh?.anim && nodeMatrix(mesh.anim, p.actor?._seqBlend?.out, 'dummy midback');
+        const on = back ? add([p.x, p.y, p.z], mat3Apply(tribesEulerMat3(0, 0, p.yaw), [back[3], back[7], back[11]])) : [p.x, p.y, p.z + 1.7];
+        const scr = project([on[0], on[1], on[2] + 0.65]);
+        if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH) continue;
+        // ponytail: the stock armors' collision boxes, by armor size; a mod's own sizes are not in the scene.
+        const [w, h] = /^h/i.test(p.shape) ? [1.6, 2.6] : /^m/i.test(p.shape) ? [1.4, 2.4] : [1, 2.3];
+        // ponytail: the viewer has a rider at the middle of the vehicle, not in the seat, so that vehicle never hides them.
+        const own = v => v.ghost === cam.vehicleGhost || (p.mounted && hypot3(v.x - p.x, v.y - p.y, v.z - p.z) < 1);
+        if (this.sightBlocked(scene, ms, cam.pos, [p.x, p.y, p.z + h], own, [cam.turret])) continue;
+        out.tags.push({ p, scr, friend: teams && p.team === team });
+        const aim = aimedAt(scr, w, h, p.x, p.y, p.z);
+        if (aim) out.target = { name: p.name, damage: aim.bar ? p.damage : -1 };
+      }
+      if (out.target?.damage >= 1) out.target = null;
+      let fixture = null;
+      for (const s of scene.statics || []) {
+        if (!s.targets || s === cam.turret || ms < s.startMs || ms > s.endMs) continue;
+        const is = s.targets.filter(t => t.ms <= ms).pop();
+        if (!is || is.team !== team) continue;
+        const box = (this._shapes.get((s.shape || '').toLowerCase()) || this._shapes.get((s.shape || '').toLowerCase() + '.dts'))?.box;
+        if (!box) continue;
+        // Its box as the game keeps it: along the world's axes, round the turned one.
+        const m = tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0), at = [s.x, s.y, s.z];
+        const corners = Array.from({ length: 8 }, (_, i) => mat3Apply(m, [0, 1, 2].map(k => (i >> k & 1 ? box.max : box.min)[k])));
+        const low = [0, 1, 2].map(k => Math.min(...corners.map(c => c[k]))), high = [0, 1, 2].map(k => Math.max(...corners.map(c => c[k])));
+        const mid = at.map((v, k) => v + (low[k] + high[k]) / 2);
+        const scr = project([mid[0], mid[1], s.z + high[2]]);
+        if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH) continue;
+        const aim = aimedAt(scr, Math.max(high[0] - low[0], high[1] - low[1]), high[2] - low[2], s.x, s.y, s.z);
+        if (aim) fixture = { s, mid, name: is.name, scr, icon: s.icon, damage: aim.bar && s.damage?.length ? s.damage[Math.max(0, sampleIndexAt(s.damage, ms))][1] : -1 };
+      }
+      // Only the nearest is tested for something in the way; then the player behind it, if any, stays named.
+      if (fixture && !this.sightBlocked(scene, ms, cam.pos, fixture.mid, v => v.ghost === cam.vehicleGhost, [cam.turret, fixture.s])) out.target = fixture;
+      return out;
     }
 
     // Surface type (ts_material.h) of the floor or ground right under a foot at (x, y, z); 0 (soft) when unknown.
@@ -2268,7 +2619,7 @@
 
     _guiColor(index) {
       const c = this._guiPalette && this._guiPalette[index];
-      return c || ({ 0xf3: '#ff0000', 0xf8: '#008000', 0xfc: '#00ff00' }[index] || '#00ff00');
+      return c || ({ 0xf3: '#ff0000', 0xf8: '#008000', 0xfb: '#04c5fc', 0xfc: '#00ff00' }[index] || '#00ff00');
     }
 
     _drawHudOverlay(hctx, cssW, cssH, demo, timeSec, ms, cam, basis, sx, sy, hud, livePlayers, scene, isExport) {
@@ -2294,8 +2645,38 @@
         hctx.fillRect(0, 0, cssW, cssH);
       }
 
-      // World Player IFF Chevrons (stock Tribes 1 H_Friend.bmp green / H_Foe.bmp red) and optional floating names
-      if (this.showLabels || this.showNames) {
+      // IFF markers (H_Friend.bmp green / H_Foe.bmp red) and names as the game draws them: the marker's foot on its spot,
+      // and beside the crosshair the name of the player under it over a damage bar.
+      if (this.showLabels === 'game' || this.showNames === 'game') {
+        const S = this._hudScale(cssW, cssH);
+        const { tags, target } = this._gameTags(demo, ms, cam, livePlayers, project, sx, cssW, cssH, S);
+        hctx.save();
+        hctx.imageSmoothingEnabled = false;
+        hctx.scale(S, S);
+        if (this.showLabels === 'game') for (const { scr, friend } of tags) {
+          const mark = spr(friend ? 'friend' : 'foe');
+          if (mark) hctx.drawImage(mark, Math.trunc(scr[0] / S) - (mark.width >> 1), Math.trunc(scr[1] / S) - mark.height);
+        }
+        if (this.showNames === 'game' && target) {
+          const icon = spr('map:' + target.icon); // of a fixture alone, on its own spot
+          if (icon) hctx.drawImage(icon, Math.trunc(target.scr[0] / S) - (icon.width >> 1), Math.trunc(target.scr[1] / S) - icon.height);
+          const x = Math.trunc(cssW / S / 2) + 16;
+          let y = Math.trunc(cssH / S / 2) + 16;
+          if (target.name) this._pftText(hctx, 'sf_white_7.pft', target.name, x, y, '#ffffff');
+          if (target.name) y += ((this._hudFonts.get('sf_white_7.pft') || {}).height || 10) + 4;
+          if (target.damage >= 0) {
+            const fill = target.damage < 1 ? Math.max(Math.trunc((1 - target.damage) * 25), 1) : -1;
+            hctx.strokeStyle = this._guiColor(0xfb);
+            hctx.lineWidth = 1;
+            hctx.strokeRect(x + 0.5, y + 0.5, 27, 6);
+            hctx.fillStyle = this._guiColor(fill >= 8 ? 0xfc : 0xf3);
+            hctx.fillRect(x + 1, y + 1, fill + 1, 5);
+          }
+        }
+        hctx.restore();
+      }
+      // Always on, for every player in any view, through walls: markers and names over their heads.
+      if (this.showLabels === 'always' || this.showNames === 'always') {
         const viewerTeam = (cam.focus && cam.focus.team >= 0) ? cam.focus.team : -1;
         const imgFriend = spr('friend');
         const imgFoe = spr('foe');
@@ -2308,7 +2689,7 @@
           if (!scr || scr[0] < 0 || scr[0] > cssW || scr[1] < 0 || scr[1] > cssH || scr[2] > 650) continue;
           const isFriendly = viewerTeam >= 0 ? (p.team === viewerTeam) : (p.team === 0);
           const cx = Math.round(scr[0]), cy = Math.round(scr[1]);
-          if (this.showLabels) {
+          if (this.showLabels === 'always') {
             const chevron = isFriendly ? imgFriend : imgFoe;
             if (chevron) {
               hctx.drawImage(chevron, cx - Math.floor(chevron.width / 2), cy - chevron.height - 2);
@@ -2319,9 +2700,9 @@
               hctx.closePath(); hctx.fill();
             }
           }
-          if (this.showNames) {
+          if (this.showNames === 'always') {
             const label = p.hasFlag ? '⚑ ' + p.name : p.name;
-            const ty = this.showLabels ? cy - 16 : cy - 6;
+            const ty = this.showLabels !== 'off' ? cy - 16 : cy - 6;
             hctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
             hctx.fillText(label, cx + 1, ty + 1);
             hctx.fillStyle = p.hasFlag ? '#ffe45e' : (isFriendly ? '#38f444' : '#ff4838');
@@ -2781,10 +3162,11 @@
       gl.depthMask(false);
       for (const item of this._translucentDraws) {
         if (item.b.flags & 2) gl.blendFunc(gl.ONE, gl.ONE);
+        else if (item.fade < 1) { gl.blendColor(0, 0, 0, item.fade); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA); }
         else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.uniform3fv(texU.uModelPos, item.pos);
         gl.uniformMatrix3fv(texU.uModelRot, false, item.rotMat3);
-        gl.uniform3fv(texU.uTint, item.tint);
+        gl.uniform3fv(texU.uTint, item.b.flags & 2 && item.fade < 1 ? mul(item.tint, item.fade) : item.tint);
         this._setPose(item.pose, item.parts);
         this._bindAndDrawBatch(item.b, item.normSkin, item.frame ?? -1);
       }
@@ -2844,6 +3226,7 @@
         }
       }
       this.lastPlayers = players;
+      this.lastVehicles = vehicles;
       this.lastMovers = [...players, ...vehicles, ...projectiles]; // what a looping sound can follow
       const ctrl = sampleControl(scene.controls, ms);
       const cam = this._resolveCamera(demo, ms, players, vehicles, ctrl);
@@ -2960,8 +3343,9 @@
             } else {
               const mesh = this._shapes.get(key) || this._shapes.get(key + '.dts');
               if (mesh) {
-                this._drawTexturedMesh(mesh.batches, [s.x, s.y, s.z], tribesEulerMat3(s.rotX || 0, s.rotY || 0, s.rotZ || 0),
-                  '', [1, 1, 1], staticPose(mesh.anim, key, timeSec));
+                const { pos, rot, fade } = staticPlace(s, ms);
+                if (fade > 0) this._drawTexturedMesh(mesh.batches, pos, tribesEulerMat3(...rot), '', [1, 1, 1],
+                  s.turret?.length && mesh.anim?.turret ? turretPose(mesh.anim, s.turret, ms) : staticPose(mesh.anim, key, timeSec), fade);
               } else if (!this.assetStats.active) {
                 const col = s.team >= 0 ? teamRgb(s.team).map(v => v * 0.8) : [0.5, 0.6, 0.58];
                 pushBox(dynTris, s.x, s.y, s.z + 1.2, 2.2, 2.2, 2.4, s.rotZ || 0, col);
@@ -3315,6 +3699,12 @@
 
         // Flush Tribes billboards, explosions, shockwaves, smoke puffs, and volumetric beams
         this._flushFx(cam, basis, sx, sy, fogStart, fogEnd);
+        const falling = (scene.weather || []).find(w => w[0] <= ms && ms < w[1]);
+        const near = falling ? this._weatherNear(scene, ms, cam.pos) : Infinity;
+        if (near < 200) {
+          this._fxAlpha.set(this.gpu.whiteTex, weatherVerts(falling, ms, cam, basis, near));
+          this._flushFx(cam, basis, sx, sy, 1e6, 2e6); // no haze on it
+        }
 
         // 3. Untextured effects / fallback ground grid (only when no real terrain loaded)
         const needFallbackGround = !this._terrainGpu;
@@ -3372,5 +3762,6 @@
 
   global.ReplayRenderer3D = ReplayRenderer3D;
   // Diagnostics (console / capture traces): the pose path the player draw uses.
-  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces };
+  ReplayRenderer3D.stripWaveTag = stripWaveTag;
+  ReplayRenderer3D.debug = { samplePlayer, playerSequence, samplePose, nodeMatrix, blendTransition, terrainGround, interiorFaces, weatherVerts, turretThreads, turretPose, staticPlace };
 })(globalThis);

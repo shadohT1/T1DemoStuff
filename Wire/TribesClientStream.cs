@@ -8,14 +8,14 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
     {
         public int Index, Tag, Updates;
         public string Class;
-        public int Team = -1, DataGroup = -1, DataBlock = -1;
+        public int Team = -1, DataGroup = -1, DataBlock = -1, SensorKey = -1;
         public int ControlClient = -1, OwnerClient = -1;
         public int LightCount = -1;
         public bool HasPosition;
         public float X, Y, Z;
         public float RotX, RotY, RotZ;
         public float VX, VY, VZ;   // Item/Mine velocity (zero at rest)
-        public bool AtRest;
+        public bool AtRest, Collides; // Item: stops what hits it
         public string Name;
 
         public TribesSkyData Sky;
@@ -30,9 +30,17 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public bool FireSound, Blocked;
         // Turret: where it points (0 to 1 of its turn), and whether its last update moved it.
         public float TurretRot, TurretElev;
+        public bool TurretSteered; // TurretElev is in radians, up from level
         public bool Turning;
         public int TurretUpdates;
-        public int Precipitation;  // Snowfall: 1 snow, 2 rain
+        // Moveable: its path, the waypoint it left and for how many seconds it has been under way. Fade: 1 out, 2 in.
+        public int Path = -1, Waypoint, Fade;
+        public float PathTime;
+        // Snowfall: 1 snow, 2 rain; share of the engine's drop count, wind (its z is the fall), drawing switched off.
+        public int Precipitation;
+        public float Intensity;
+        public (float X, float Y, float Z) Wind;
+        public bool WeatherOff;
 
         public TribesPlayerState Player;
         public TribesProjectileState Projectile;
@@ -234,6 +242,10 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public readonly SortedDictionary<uint, string> Objectives = new SortedDictionary<uint, string>();
         public int ObjectivesVersion;
         public int MissionResets;
+        // What the recorder's team sees on its sensors or by eye, as the server last said: words 0-3 a bit per client id
+        // from 2048 up, words 4-7 one per sensor target. Never cleared, only changed bit by bit, also when the map
+        // changes (in recordings of several maps teammates are nearly always seen that way, and seldom from a fresh start).
+        public readonly uint[] VisibleList = new uint[8];
         public int UpdateDelay = 100, PacketSize = 200, MaxUpdateDelay = -1, MaxPacketSize = -1;
 
         delegate void EventReader(TribesBitReader r);
@@ -279,7 +291,8 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             public struct EventSpan { public int Header, Body, End, Tag, Seq, SeqAt; public bool Ordered; }
             public struct GhostSpan { public int Start, End; public bool Create; public TribesGhost Ghost; }
-            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1;
+            public int EventsFlag, Control, ControlObject = -1, Ack = -1, Ghosts, End, IdBits, DoneFlag = -1, Sensed = -1, SensedEnd;
+            public uint[] SensedNow; // VisibleList after the packet
             public bool GhostAlways;
             public readonly List<EventSpan> Events = new List<EventSpan>();
             public readonly List<GhostSpan> GhostList = new List<GhostSpan>();
@@ -439,7 +452,9 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             else if (GuiMode == PlayGuiMode)
             {
                 if (r.Flag()) { r.Int(10); r.Int(10); }
-                while (r.Flag()) { r.Int(3); r.UInt(32); }
+                if (Layout != null) Layout.Sensed = r.Position;
+                while (r.Flag()) VisibleList[r.Int(3)] ^= r.UInt(32);
+                if (Layout != null) { Layout.SensedEnd = r.Position; Layout.SensedNow = (uint[])VisibleList.Clone(); }
             }
         }
 

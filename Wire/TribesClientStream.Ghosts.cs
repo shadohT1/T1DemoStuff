@@ -51,7 +51,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             Ghost(559, "Planet", Planet);
             Ghost(560, "Sky", Sky);
             Ghost(562, "StarField", (f, g) => { f.Flag("visible"); f.Flag("bottom"); f.Raw("colors", 3 * 96); f.Flag("front"); });
-            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) f.F("intensity"); if (f.Flag("w")) f.Vec("wind"); f.Flag("suspend"); g.Precipitation = f.Flag("rain") ? 2 : 1; });
+            Ghost(534, "Snowfall", (f, g) => { if (f.Flag("i")) g.Intensity = f.F("intensity"); if (f.Flag("w")) g.Wind = f.Vec("wind"); g.WeatherOff = f.Flag("suspend"); g.Precipitation = f.Flag("rain") ? 2 : 1; });
             Ghost(600, "Bullet", (f, g) => Projectile(f, g, GBullet));
             Ghost(601, "Grenade", (f, g) => Projectile(f, g, GGrenade));
             Ghost(602, "RocketDumb", (f, g) => Projectile(f, g, GRocket));
@@ -88,7 +88,16 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 v.Lift = f.F("lift"); v.Lateral = f.F("lateral"); v.Landed = f.Flag("landed");
                 v.Version++;
             };
-            controlReaders[514] = f => { f.F("rot"); f.F("elev"); f.U("fire", 2); f.Flag("sound"); f.U("state", 4); f.F("energy"); };
+            // The turret the recorder steers. Its ghost updates say nothing meanwhile, so this is all there is of it; angles in
+            // radians, where those have a turn and the elevate sequence go from 0 to 1.
+            controlReaders[514] = f =>
+            {
+                var g = Ghosts[ControlGhost];
+                float turn = f.F("rot") / TwoPi;
+                g.TurretRot = turn - (float)System.Math.Floor(turn); g.TurretElev = f.F("elev"); g.TurretSteered = true;
+                g.FireCount = f.U("fire", 2); g.FireSound = f.Flag("sound"); g.MachineState = f.U("state", 4);
+                f.F("energy");
+            };
             controlReaders[561] = f =>
             {
                 var c = ObserverControl ??= new TribesObserverControl();
@@ -155,7 +164,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                         };
                 g.PoseVersion++;
             }
-            if (f.Flag("fade")) f.Flag("in");
+            g.Fade = !f.Flag("fade") ? 0 : f.Flag("in") ? 2 : 1;
         }
 
         void StaticBase(Fields f, TribesGhost g)
@@ -174,7 +183,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         void StaticShape(Fields f, TribesGhost g)
         {
             StaticBase(f, g);
-            if (f.Flag("init")) { DatFile(f, g, GStaticShape); if (f.Flag("sensor")) f.U("key", 7); }
+            if (f.Flag("init")) { DatFile(f, g, GStaticShape); if (f.Flag("sensor")) g.SensorKey = f.U("key", 7); }
         }
 
         void Item(Fields f, TribesGhost g, int group)
@@ -185,7 +194,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 DatFile(f, g, group);
                 if (f.Flag("sensor")) f.U("key", 7);
                 if (f.Flag("thrower")) f.U("ghost", 10);
-                f.Flag("rotate"); f.Flag("collide");
+                f.Flag("rotate"); g.Collides = f.Flag("collide");
             }
             if (f.Flag("rot")) g.SetRotation(0, 0, f.UF("z", 8) * TwoPi);
             if (f.Flag("pos")) Pos(f, g);
@@ -201,7 +210,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             if (f.Flag("init")) DatFile(f, g, GTurret);
             float rot = g.TurretRot, elev = g.TurretElev;
             if (f.Flag("rot")) g.TurretRot = f.UF("rot", 8);
-            if (f.Flag("elev")) g.TurretElev = f.UF("elev", 8);
+            if (f.Flag("elev")) { g.TurretElev = f.UF("elev", 8); g.TurretSteered = false; }
             g.Turning = rot != g.TurretRot || elev != g.TurretElev;
             g.TurretUpdates++;
             if (f.Flag("fire")) g.FireCount = f.U("count", 2);
@@ -213,9 +222,29 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         {
             StaticBase(f, g);
             if (g.Updates == 0) DatFile(f, g, GMoveable);
-            if (f.Flag("path")) f.U("path", 8);
-            if (f.Flag("wp")) { f.U("wp", 4); f.F("time"); }
+            if (f.Flag("path")) g.Path = f.U("path", 8);
+            if (f.Flag("wp")) { g.Waypoint = f.U("wp", 4); g.PathTime = f.F("time"); }
             if (f.Flag("state")) { g.Blocked = f.Flag("blocked"); f.U("stop", 4); g.MachineState = f.U("state", 2); }
+            PlaceMoveable(g);
+        }
+
+        // SimPath events, per path: 12 numbers a waypoint (turn and way to the next one, rotation, position).
+        readonly string[] targetNames = new string[128];
+        readonly System.Collections.Generic.Dictionary<int, float[]> paths = new System.Collections.Generic.Dictionary<int, float[]>();
+
+        // A door or elevator never sends a position: it is so many seconds of its speed along the way from its waypoint to
+        // the next (Moveable::updatePosition).
+        void PlaceMoveable(TribesGhost g)
+        {
+            if (!paths.TryGetValue(g.Path, out var p) || p.Length == 0) return;
+            int at = g.Waypoint * 12;
+            float time = g.PathTime;
+            if (at >= p.Length) { at = 0; time = 0; }
+            float speed = MoverSpeeds.TryGetValue(g.DataBlock, out float s) ? s : 1;
+            float full = (float)System.Math.Sqrt(p[at + 3] * p[at + 3] + p[at + 4] * p[at + 4] + p[at + 5] * p[at + 5]) / speed;
+            float part = System.Math.Min(time / (full > 0 ? full : 1), 1);
+            g.SetRotation(p[at + 6] + p[at] * part, p[at + 7] + p[at + 1] * part, p[at + 8] + p[at + 2] * part);
+            g.SetPosition(p[at + 9] + p[at + 3] * part, p[at + 10] + p[at + 4] * part, p[at + 11] + p[at + 5] * part);
         }
 
         bool Move(Fields f) { f.U("fwd", 4); f.U("back", 4); f.U("left", 4); f.U("right", 4); bool jet = f.Flag("jet"); f.Flag("jump"); f.Flag("crouch"); return jet; }

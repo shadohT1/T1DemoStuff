@@ -39,7 +39,11 @@ Drop one or more `.rec` files onto the page. When a local Tribes installation is
 - Press `B` (or **◀ Panel**) to collapse the side panel; the choice is remembered. Press `F` (or **Fullscreen**) for fullscreen playback with an auto-hiding transport bar; `Esc` or `F` exits.
 - Players play their stock DTS sequences from the recorded state (run, side, back, jet, fall, crouch, death, piloting), weapons play activation/spin/fire/reload, and jetting armors show their stock `lflame`/`mflame`/`hflame` with exhaust smoke. The first-person weapon is mounted at the armor's hand node relative to its eye, as the game does.
 - The HUD is the stock layout drawn from your installation's own `hudtrans`, `HH_`/`HJ_`, `I_*`, `ammoSh`, `Compass`, `ping` and flag bitmaps and its PFT fonts (`fonts.vol` page bitmaps on 1.11, `.pft.000.png` pages on 1.40).
-- Toggle **Labels**, **Trails**, and **Projectiles**, adjust **FOV**, or control **Volume / Mute** for spatialized 3D Tribes sound effects and voice packs (loaded directly from your local `sound.vol`/`sound.zip` and `voices\` archives).
+- **IFF** markers and **Names** are each **In game**, **Always**, or **Off**. In game follows Tribes: first person only, a marker for each player the recorder's team has on its sensors with nothing in the way, and the name and health of the one under the crosshair, or of a station, sensor or turret of the recorder's own team. Always puts them over every player in any view, for movies and overviews.
+- Turrets open, turn to their target, recoil as they fire and close again, as the recording has them. While the recorder steers one, the recorded view is the turret's.
+- Doors and elevators move, and force fields fade, as the recording has them.
+- Rain and snow fall as in the game, and are gone deep inside buildings.
+- Toggle **Trails** and **Projectiles**, adjust **FOV**, or control **Volume / Mute** for spatialized 3D Tribes sound effects and voice packs (loaded directly from your local `sound.vol`/`sound.zip` and `voices\` archives).
 
 ## Find a moment & build a cut list
 
@@ -47,6 +51,7 @@ Drop one or more `.rec` files onto the page. When a local Tribes installation is
 2. Select a result to jump there with automatic `-5 s` / `+3 s` clip limits.
 3. Refine with **Set in** / **Set out** and click **Keep clip** to add to the cut list (overlapping ranges merge automatically).
 4. Use **Save cut list** / **Open cut list** to persist cut lists as JSON.
+5. **Export chat (.txt)** downloads the open recording's team and global chat, one line per message with its time. Sound tags (`~wyes`) stay in the text; the side panel shows them in blue.
 
 Event notes: **Midair**, **Kill**, and **Capture** events come from server reports (mod-dependent). **Death** uses server reports or player ghost state changes. **Trigger** marks local fire-button presses. **Midair mention** matches "midair" / "mid-air" in game text. If an unsupported packet stops world decoding, the studio reports the stop time and continues recovering later messages and input records.
 

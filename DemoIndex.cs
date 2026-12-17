@@ -5,8 +5,20 @@ using System.Text.RegularExpressions;
 record Mark(uint Ms, string Kind, string Text, int MsgType = -1, int Team = -1, bool Pov = false, string[] Who = null);
 record Point(uint Ms, float X, float Y, float Z, int Ghost);
 record ScenePlayer(int Id, string Name, int Team, string Skin);
-record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs);
-record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples);
+record SceneStatic(int Ghost, string Kind, string Name, string Shape, int Team, float X, float Y, float Z, float RotX, float RotY, float RotZ, uint StartMs, uint EndMs,
+    // A turret's aim on each change: ms, rotation 0-1 of a turn, elevation 0-1, state (0 closed, 1 closing, 2 opening,
+    // 3 open), when it began to open or (with its rotation back at 0) close, when it last fired; then 1 if the elevation
+    // is in radians (the recorder steers it, or let go of it and it hasn't aimed since).
+    List<double[]> Turret = null,
+    // A door's or elevator's place on each change: ms, x, y, z, rotation x, y, z, fade (0 none, 1 out, 2 in), fade start.
+    List<double[]> Moves = null,
+    // ms, 0 (whole) to 1, 0 enabled, 1 disabled or 2 destroyed: on each change.
+    List<double[]> Damage = null,
+    bool Solid = true, // false: its datablock or item lets everything through
+    string Icon = null, List<SceneTarget> Targets = null); // for the crosshair: its map icon, and what it is, on each change
+record SceneTarget(uint Ms, int Team, string Name);
+record SceneActor(int Ghost, string Kind, string Class, string Shape, string Skin, int ClientId, int Team, string Name, List<double[]> Samples,
+    List<double[]> Damage = null); // a player's: ms, then 0 (whole) to 1 (dead), on each change
 record SceneTerrain(string Ted, float OriginX, float OriginY, float VisibleDistance, float HazeDistance);
 record SceneSun(float Azimuth, float Incidence, float[] Intensity, float[] Ambient);
 // One per mission of a recording that changes map: the scene's terrain, palette, volumes and sky from StartMs on.
@@ -43,7 +55,9 @@ record DemoScene(
     List<double[]> ShapeSounds,
     List<SceneShapeSoundSet> ShapeSoundSets,
     List<double[]> SoundRanges,
-    List<int[]> FootSounds);
+    List<int[]> FootSounds,
+    List<double[]> Weather, // rain and snow: start ms, end ms, 1 snow or 2 rain, intensity 0-1, wind x, y, z
+    List<double[]> Sensed); // ms, then 4 words with a bit per client id from 2048 up: whom the recorder's sensors see
 // A shape datablock's named sequence sounds: Files[i] (a SoundFiles index) plays while sequence Sequences[i] runs.
 record SceneShapeSoundSet(string Shape, List<string> Sequences, List<int> Files, List<bool> Loops);
 
@@ -140,6 +154,52 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         public bool SpawnChecked;
     }
 
+    sealed class TurretTrack
+    {
+        public TribesGhost Ghost;
+        public int FireCount;
+        public readonly List<double[]> Samples = new();
+
+        public void Add(TribesGhost g, uint ms)
+        {
+            // Back in view (another ghost): what happened meanwhile wasn't sent, so it neither fires nor moves now. A
+            // turret that is just opening does open, as the game plays it.
+            const double long_ago = -1e6;
+            bool first = Ghost != g;
+            double[] last = first ? null : Samples[^1];
+            double since = last?[4] ?? long_ago, shot = last?[5] ?? long_ago;
+            int state = g.MachineState;
+            if (first) { if (state == 2) since = ms; }
+            else
+            {
+                int was = (int)last[3];
+                bool closes = state is 0 or 1 && g.TurretRot == 0, closed = was is 0 or 1 && last[1] == 0;
+                if ((state == 2 && was != 2) || (closes && !closed)) since = ms;
+                if (g.FireCount != FireCount) shot = ms;
+            }
+            Ghost = g; FireCount = g.FireCount;
+            var now = new List<double> { ms, Math.Round(g.TurretRot, 4), Math.Round(g.TurretElev, 4), state, since, shot };
+            if (g.TurretSteered) now.Add(1);
+            if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) Samples.Add(now.ToArray());
+        }
+    }
+
+    static void AddDamage(List<double[]> damage, TribesGhost g, uint ms)
+    {
+        var now = new[] { ms, R3(g.DamageLevel), g.DamageState };
+        if (damage.Count == 0 || !now.Skip(1).SequenceEqual(damage[^1].Skip(1))) damage.Add(now);
+    }
+
+    static void AddMove(List<double[]> moves, TribesGhost g, uint ms)
+    {
+        var last = moves.Count > 0 ? moves[^1] : null;
+        // Fades take 2.5 s. One that turns round goes on from how far it had come (ShapeBase::startFadeIn, startFadeOut).
+        // One already under way at first sight counts as done.
+        double was = last?[7] ?? 0, start = g.Fade == 0 ? 0 : last == null ? ms - 2500.0 : was == g.Fade ? last[8] : was == 0 ? ms : ms - Math.Max(0, 2500 - (ms - last[8]));
+        var now = new[] { ms, R2(g.X), R2(g.Y), R2(g.Z), R3(g.RotX), R3(g.RotY), R3(g.RotZ), g.Fade, start };
+        if (last == null || !now.Skip(1).SequenceEqual(last.Skip(1))) moves.Add(now);
+    }
+
     sealed class ShapeAudioTrack
     {
         public int MachineState, FireCount, TurretUpdates;
@@ -165,6 +225,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var activeActors = new Dictionary<TribesGhost, ActorTrack>();
         var activeStatics = new Dictionary<TribesGhost, SceneStatic>();
         var persistedStatics = new Dictionary<(string Kind, string Shape, int X2, int Y2, int Z2), SceneStatic>();
+        var turrets = new Dictionary<(string Kind, string Shape, int X2, int Y2, int Z2), TurretTrack>();
         var allStatics = new List<SceneStatic>();
         var controls = new List<double[]>();
         var volumes = new List<string>();
@@ -202,6 +263,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             missionStarts.Add((time, stream.MissionResets));
             foreach (var ps in persistedStatics.Values) allStatics.Add(ps with { EndMs = time });
             persistedStatics.Clear();
+            turrets.Clear();
             missionStartMs = time;
             lastTeamScores.Clear();
             lastServerScores.Clear();
@@ -342,6 +404,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         // seek into the middle of one still hears it.
         var soundLoops = new List<double[]>();
         var openLoops = new Dictionary<(TribesGhost G, int Key), double[]>();
+        var weather = new List<double[]>();
+        var sensed = new List<double[]>();
+        var openWeather = new Dictionary<TribesGhost, double[]>();
         // Shape thread runs as [startMs, endMs, ghost, thread, dtsSequence, soundSet, x, y, z, fresh]; the viewer
         // names the DTS sequence from the loaded shape and looks it up in ShapeSoundSets (fresh: started in view).
         var shapeSounds = new List<double[]>();
@@ -517,8 +582,21 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             int sid = SoundFileId(wav, soundBlock);
             if (sid >= 0) openLoops[(g, key)] = new double[] { ms, 0, sid, follow ? g.Index : -1, R2(x), R2(y), R2(z), R2(gain) };
         }
+        void EndWeather(TribesGhost g, uint ms)
+        {
+            if (!openWeather.Remove(g, out var w)) return;
+            w[1] = ms;
+            if (w[1] > w[0]) weather.Add(w);
+        }
         void StartWeather(TribesGhost g, uint ms)
         {
+            var now = new double[] { ms, 0, g.Precipitation, Math.Clamp(g.Intensity, 0f, 1f), R2(g.Wind.X), R2(g.Wind.Y), R2(g.Wind.Z) };
+            bool falls = !g.WeatherOff && now[3] > 0;
+            if (!openWeather.TryGetValue(g, out var was) || !falls || !was.AsSpan(2).SequenceEqual(now.AsSpan(2)))
+            {
+                EndWeather(g, ms);
+                if (falls) openWeather[g] = now;
+            }
             if (openLoops.ContainsKey((g, 10))) return;
             string wav = g.Precipitation == 2 ? "rain.wav" : "Snow.wav"; // sound.cs: the engine's own 2D loops
             openLoops[(g, 10)] = new double[] { ms, 0, SoundFileId(wav, FlatBlock), -1, 0, 0, 0, 0.5 };
@@ -607,6 +685,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         void EndGhostSounds(TribesGhost g, uint ms)
         {
             for (int key = 0; key < 11; key++) EndLoop(g, key, ms);
+            EndWeather(g, ms);
             if (shapeAudio.Remove(g, out var sa)) for (int i = 0; i < 3; i++) CloseShapeRun(sa, i, ms);
         }
         void EndAllGhostSounds(uint ms)
@@ -657,7 +736,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
             string shape = stream.ShapeOf(g) ?? "larmor.dts";
             if (!activeActors.TryGetValue(g, out var tr))
             {
-                var actor = new SceneActor(g.Index, "Player", g.Class, shape, skin, cid, team, name, new List<double[]>());
+                var actor = new SceneActor(g.Index, "Player", g.Class, shape, skin, cid, team, name, new List<double[]>(), new List<double[]>());
                 tr = new ActorTrack { Actor = actor };
                 activeActors[g] = tr;
                 actors.Add(actor);
@@ -675,7 +754,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     cid >= 0 ? cid : tr.Actor.ClientId,
                     team >= 0 ? team : tr.Actor.Team,
                     !name.StartsWith("Player ") ? name : tr.Actor.Name,
-                    new List<double[]>());
+                    new List<double[]>(), new List<double[]>());
                 tr = new ActorTrack { Actor = actor };
                 activeActors[g] = tr;
                 actors.Add(actor);
@@ -696,6 +775,9 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                 tr.Carrying = !tr.Carrying;
                 if (!tr.Actor.Name.StartsWith("Player ")) info.OnCarry(time, tr.Actor.Name, tr.Carrying);
             }
+            // Apart from the samples: one added by a hit would stand the player still between two moves.
+            double damage = R2(g.Player.Damage);
+            if ((tr.Actor.Damage.Count == 0 ? 0 : tr.Actor.Damage[^1][1]) != damage) tr.Actor.Damage.Add(new[] { time, damage });
             bool changed = !tr.HasSample || flags != tr.LastFlags || weapon != tr.LastWeapon || pack != tr.LastPack ||
                 Math.Abs(x - tr.LastX) + Math.Abs(y - tr.LastY) + Math.Abs(z - tr.LastZ) > 0.05f ||
                 Math.Abs(yaw - tr.LastYaw) > 0.015f || Math.Abs(pitch - tr.LastPitch) > 0.015f;
@@ -981,6 +1063,8 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     : (time, -1, -1, 0f, 0f);
                 if (anchors.Count == 0 || anchors[^1] with { T = time } != an) { anchors.Add(an); anchorTimes.Add(time); }
             }
+            if (!sensed.Any() || !stream.VisibleList.Take(4).Select(w => (double)w).SequenceEqual(sensed[^1].Skip(1)))
+                sensed.Add(stream.VisibleList.Take(4).Select(w => (double)w).Prepend(time).ToArray());
             info.Sync(time);
             SyncMissionReset();
             while (pairedDeaths < deathMarks.Count && marks[deathMarks[pairedDeaths].Index].Ms + 600 < time) PairDeath(deathMarks[pairedDeaths++]);
@@ -1602,12 +1686,24 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         : g.Class == "Item" ? "Item" : "Static";
                     string shape = isInterior ? (g.Name ?? "") : (stream.ShapeOf(g) ?? "");
                     string name = g.Name ?? (string.IsNullOrEmpty(shape) ? g.Class : shape);
-                    if (g.Class is "Item" or "Moveable")
+                    bool solid = g.Class == "Item" ? g.Collides : !stream.NoCollision.Contains((g.DataGroup, g.DataBlock));
+                    if (g.Class == "Moveable")
+                    {
+                        // Doors and elevators stay too, where last seen. Each has a path of its own.
+                        var mkey = ("Moveable", shape, g.Path, g.DataBlock, 0);
+                        if (!persistedStatics.TryGetValue(mkey, out var mover))
+                            persistedStatics[mkey] = mover = new SceneStatic(g.Index, kind, name, shape, g.Team,
+                                (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
+                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, null, new(), new(), solid);
+                        AddMove(mover.Moves, g, time);
+                        AddDamage(mover.Damage, g, time);
+                    }
+                    else if (g.Class == "Item")
                     {
                         uint startMs = activeStatics.TryGetValue(g, out var prevS) ? prevS.StartMs : time;
                         activeStatics[g] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                             (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                            (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), startMs, uint.MaxValue);
+                            (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), startMs, uint.MaxValue, Solid: solid);
                     }
                     else
                     {
@@ -1615,26 +1711,38 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                         // permanent for the mission even when they leave the recording player's network scope.
                         // Deployables persist from first sight until destroyed (DamageState == 2) or mission reset.
                         var skey = (kind, shape.ToLowerInvariant(), (int)MathF.Round(g.X * 2f), (int)MathF.Round(g.Y * 2f), (int)MathF.Round(g.Z * 2f));
+                        TurretTrack turret = null;
+                        if (g.Class == "Turret")
+                        {
+                            if (!turrets.TryGetValue(skey, out turret)) turrets[skey] = turret = new TurretTrack();
+                            turret.Add(g, time);
+                        }
+                        persistedStatics.TryGetValue(skey, out var prev);
+                        var damage = isInterior ? null : prev?.Damage ?? new();
+                        if (damage != null) AddDamage(damage, g, time);
+                        var targets = prev?.Targets;
+                        if (stream.TargetName(g) is string target && (targets == null || targets[^1].Team != g.Team || targets[^1].Name != target))
+                            (targets ??= new()).Add(new SceneTarget(time, g.Team, target));
+                        string icon = targets != null && stream.Fixtures.TryGetValue((g.DataGroup, g.DataBlock), out var fixture) ? fixture.Icon : null;
                         if (!isInterior && IsDeployableShape(shape))
                         {
                             if (g.DamageState == 2)
                             {
-                                if (persistedStatics.Remove(skey, out var destroyed))
-                                    allStatics.Add(destroyed with { EndMs = time });
+                                turrets.Remove(skey);
+                                if (persistedStatics.Remove(skey)) allStatics.Add(prev with { EndMs = time });
                             }
                             else
                             {
-                                uint startMs = persistedStatics.TryGetValue(skey, out var prevD) ? prevD.StartMs : time;
                                 persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                     (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), startMs, uint.MaxValue);
+                                    (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), prev?.StartMs ?? time, uint.MaxValue, turret?.Samples, null, damage, solid, icon, targets);
                             }
                         }
                         else
                         {
                             persistedStatics[skey] = new SceneStatic(g.Index, kind, name, shape, g.Team,
                                 (float)R2(g.X), (float)R2(g.Y), (float)R2(g.Z),
-                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue);
+                                (float)R3(g.RotX), (float)R3(g.RotY), (float)R3(g.RotZ), missionStartMs, uint.MaxValue, turret?.Samples, null, damage, solid, icon, targets);
                         }
                     }
                 }
@@ -1738,6 +1846,11 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
                     ExpandBounds(vc.X, vc.Y, vc.Z);
                     ctrlSample = new[] { (double)time, 2.0, stream.ControlGhost, R2(vc.X), R2(vc.Y), R2(vc.Z), R3(vc.RotZ), R3(vc.RotX), -1.0, R3(vc.RotY) };
                     hudSample = new[] { (double)time, R3(Math.Clamp(1.0 - vc.Damage, 0.0, 1.0)), R3(Math.Clamp(vc.Energy, 0.0, 1.0)), R2(stream.DamageFlash), -1, -1, -1, 0, 0, 0, localFireSeq, vc.Sensor };
+                }
+                else if (cg?.Class == "Turret" && cg.TurretSteered && cg.HasPosition)
+                {
+                    // ponytail: the turret's foot and an upright turn; the page adds the height of its eye.
+                    ctrlSample = new[] { (double)time, 3.0, stream.ControlGhost, R2(cg.X), R2(cg.Y), R2(cg.Z), R3(cg.RotZ + cg.TurretRot * 2 * Math.PI), R3(cg.TurretElev), -1.0, 0.0 };
                 }
                 else if (cg?.Class == "ObserverCamera" && stream.ObserverControl is { Mode: >= 0 } oc)
                 {
@@ -1925,7 +2038,7 @@ record DemoIndex(uint Duration, string Version, int Packets, int Decoded, string
         var scene = new DemoScene(players, allStatics, actors, controls, skyColor, hazeColor, bounds,
             volumes, palette, terrain, skyDml, sun, weaponShapes, soundFiles, sounds,
             weaponNames, weaponMounts, packShapes, packNames, packMounts, effectShapeSet.ToList(), hudSamples, teamNames, teamScores, explosions, Gravity, missions,
-            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds);
+            soundLoops, shapeSounds, shapeSoundSets, soundRanges, footSounds, weather, sensed);
         return new(end, $"{rec.VersionMajor}.{rec.VersionMinor}", rec.Packets.Count, count, warning,
             marks.OrderBy(m => m.Ms).ToList(), route, scene, info.Finish(end));
     }

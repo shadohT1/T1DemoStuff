@@ -303,6 +303,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                 if (r.Offset < from && bytes[r.Offset + 4] == 1 && bytes[r.Offset + 5] == 1) dropMoves++;
 
             int p = s;
+            bool sensed = false;
             foreach (var r in rec.Records)
             {
                 if (r.Offset < from || r.Offset >= to) continue;
@@ -324,10 +325,21 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (ack >= 0) SetBits(src, L.Ack, (uint)Math.Max(ack - dropMoves, -1), 32);
                 }
                 var ghosts = L.GhostList.FindAll(g => keep(g.Ghost));
-                if (ghosts.Count < L.GhostList.Count)
+                // Whom the team's sensors see comes as changes, from none seen: the first to come brings the whole list.
+                bool list = !sensed && L.Sensed >= 0;
+                if (list || ghosts.Count < L.GhostList.Count)
                 {
                     var b = new TribesBitWriter();
-                    Copy(b, src, 0, L.Ghosts);
+                    if (list)
+                    {
+                        sensed = true;
+                        Copy(b, src, 0, L.Sensed);
+                        for (int i = 0; i < L.SensedNow.Length; i++)
+                            if (L.SensedNow[i] != 0) { b.Flag(true); b.Int(i, 3); b.UInt(L.SensedNow[i], 32); }
+                        b.Flag(false);
+                        Copy(b, src, L.SensedEnd, L.Ghosts);
+                    }
+                    else Copy(b, src, 0, L.Ghosts);
                     WriteGhosts(b, src, L, ghosts, L.DoneFlag >= 0 && Bit(src, L.DoneFlag));
                     src = b.ToArray();
                 }

@@ -1,6 +1,7 @@
 """Run this test after a Release build."""
 
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -51,6 +52,14 @@ def message_packet(arguments):
     w.flag(False)  # no control
     w.flag(False)  # no ghosts
     return w.to_bytes()
+
+
+def write_sensed(w, *changes):
+    # the play screen's control section, without a control object, and changes to whom the team's sensors see
+    w.flag(True); w.u(1, 3); w.flag(False); w.u(1, 32); w.flag(True); w.u(0, 8); w.u(1023, 10)
+    w.flag(False); w.flag(False); w.flag(False)  # inventory, two more numbers
+    for word, bits in changes: w.flag(True); w.u(word, 3); w.u(bits, 32)
+    w.flag(False)
 
 
 def write_flag_image(w, image_type, initial):
@@ -494,6 +503,184 @@ class IndexTest(unittest.TestCase):
         self.assertIn("female1/dsgst1", scene["SoundFiles"])
         self.assertEqual(len(scene["Sounds"]), 1)
 
+    def test_weather(self):
+        # Rain arrives at 1 s, turns its wind at 2 s and is switched off at 3 s: two spells, the second with new wind.
+        def snowfall(new, wind, off):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(False)  # no rates, events or control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(534, 10)
+            w.flag(new)
+            if new: w.f32(0.5)
+            w.flag(wind is not None)
+            for v in wind or (): w.f32(v)
+            w.flag(off); w.flag(True)  # suspended, rain
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, snowfall(True, (1, 2, -75), False)), (2000, snowfall(False, (4, 2, -75), False)),
+                           (3000, snowfall(False, None, True)), (4000, snowfall(False, None, True))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        self.assertEqual(result["Scene"].get("Weather"), [[1000, 2000, 2, 0.5, 1, 2, -75], [2000, 3000, 2, 0.5, 4, 2, -75]])
+
+    def test_hit_leaves_the_path_alone(self):
+        # Damage between two moves is kept apart from the samples, where it would stand the player still until the next one.
+        hit = BitWriter()
+        hit.u(0, 2); hit.flag(False); hit.flag(False)  # no rates, events or control
+        hit.flag(True); hit.flag(False); hit.u(0, 3)
+        hit.flag(True); hit.u(2, 3); hit.flag(False)
+        for _ in range(6): hit.flag(False)  # base, shield, threads, fade, datablock, mount
+        hit.flag(True); hit.flag(False); hit.u(21, 6)  # alive, a third damaged
+        for _ in range(6): hit.flag(False)  # move, animation, recharge, pda, crouch, images
+        hit.flag(False)
+        first, second = (p for _, p in scene_and_wire_packets())
+        def player(*packets):
+            recording = bytearray(struct.pack("<II", 2048, 2049))
+            for ms, packet in packets: recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+            result = run_index(recording + struct.pack("<I", 0xffffffff))
+            self.assertIsNone(result["Warning"])
+            actor, = [a for a in result["Scene"]["Actors"] if a["Kind"] == "Player"]
+            return actor
+        whole, hurt = player((100, first), (2500, second)), player((100, first), (1500, hit.to_bytes()), (2500, second))
+        self.assertEqual(hurt["Samples"], whole["Samples"])
+        self.assertEqual((whole["Damage"], hurt["Damage"]), ([], [[1500, 0.33]]))
+
+    def test_turret_samples(self):
+        # A turret seen open at 1 s, with shots before it that don't count; it shoots at 2 s, starts to close at 3 s, is back
+        # at 0 at 4 s and opens again at 5 s. At 6 s the recorder steers it, half a turn round and 0.25 rad down; the next
+        # shot and the next aim are theirs, and at 7 s it aims by itself again.
+        def turret(new=False, rot=None, elev=None, fire=None, state=None, steer=None):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False); w.flag(steer is not None)  # no rates or events; control
+            if steer:
+                w.u(0, 3); w.flag(False); w.u(0, 32); w.flag(True); w.u(0, 8); w.u(3, 10)  # mode, scores, ack, flash, ghost
+                w.f32(steer[0]); w.f32(steer[1]); w.u(steer[2], 2); w.flag(False); w.u(3, 4); w.f32(200)
+                w.flag(False); w.flag(False)  # inventory
+                w.flag(True); w.flag(False); w.u(0, 3); w.flag(True); w.u(3, 3); w.flag(False); w.flag(True); w.flag(False)
+                return w.to_bytes()  # its ghost update: skipped
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(514, 10)
+            w.flag(False)
+            for _ in range(4): w.flag(False)  # base, shield, threads, fade
+            w.flag(new)
+            if new:
+                for v in (10, 20, 5, 0, 0, 1): w.f32(v)
+            for _ in range(3): w.flag(False)  # damage, target, datablock
+            for value, bits in ((rot, 8), (elev, 8), (fire, 2), (state, 4)):
+                w.flag(value is not None)
+                if value is not None: w.u(value, bits)
+            w.flag(False)  # sustained fire
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, turret(True, 51, 102, 3, 3)), (2000, turret(fire=0)), (2500, turret()), (3000, turret(state=1)),
+                           (4000, turret(rot=0)), (4500, turret(state=0)), (5000, turret(state=2)),
+                           (6000, turret(steer=(math.pi, -0.25, 0))), (6500, turret(steer=(-math.pi / 2, 0.5, 1))), (7000, turret(rot=51, elev=102))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        fixture, = result["Scene"]["Statics"]
+        ago = -1000000
+        self.assertEqual(fixture.get("Turret"), [
+            [1000, 0.2, 0.4, 3, ago, ago], [2000, 0.2, 0.4, 3, ago, 2000], [3000, 0.2, 0.4, 1, ago, 2000],
+            [4000, 0, 0.4, 1, 4000, 2000], [4500, 0, 0.4, 0, 4000, 2000], [5000, 0, 0.4, 2, 5000, 2000],
+            [6000, 0.5, -0.25, 3, 5000, 2000, 1], [6500, 0.75, 0.5, 3, 5000, 6500, 1], [7000, 0.2, 0.4, 3, 5000, 6500]])
+        self.assertEqual([c[:8] for c in result["Scene"]["Controls"]], [
+            [6000, 3, 3, 10, 20, 5, 4.142, -0.25], [6500, 3, 3, 10, 20, 5, 5.712, 0.5]])
+
+    def test_door_on_its_path(self):
+        # A door sends no position, only its path and how far along it is. Seen closed at 1 s; at 2 s it is halfway to the
+        # next waypoint and fading out, at 2.2 s there; at 3 s it fades in from where the fade out had got to.
+        def door(new=False, waypoint=None, fade=None, path=False, destroyed=False):
+            w = BitWriter()
+            w.u(0, 2); w.flag(path)  # no rates; events
+            if path:
+                w.flag(True); w.flag(False); w.u(1112 - 1024, 7); w.u(7, 6); w.u(1, 8); w.u(0, 8)  # the one Moveable block
+                w.u(0, 8)
+                for text in ("", "Door", "door", ""): w.string(text)
+                w.u(0, 8 + 8 + 8 + 8 + 32 + 32 + 16 + 1 + 8 + 2 + 3 + 4 * 8); w.f32(2)  # ..., 2 m/s
+                w.flag(True); w.flag(False); w.u(1061 - 1024, 7)  # SimPath
+                w.flag(True); w.u(0, 10); w.u(5, 32); w.flag(True); w.flag(False); w.u(2, 32)
+                for v in (0, 0, 1, 0, 0, 4, 0, 0, 0, 10, 20, 5) + (0, 0, 0, 0, 0, 0, 0, 0, 1, 10, 20, 9): w.f32(v)
+                w.flag(False)
+            w.flag(False)  # no control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            w.flag(True); w.u(3, 3); w.flag(False)
+            if new: w.u(544, 10)
+            w.flag(False); w.flag(False); w.flag(False)  # base, shield, threads
+            w.flag(fade is not None)
+            if fade is not None: w.flag(fade)
+            w.flag(False); w.flag(destroyed)  # place, damage
+            if destroyed: w.flag(False); w.flag(False); w.u(63, 6)
+            w.flag(False)  # target
+            if new: w.u(0, 2)
+            w.flag(new)
+            if new: w.u(5, 8)
+            w.flag(waypoint is not None)
+            if waypoint: w.u(waypoint[0], 4); w.f32(waypoint[1])
+            w.flag(False)  # state
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, door(True, (0, 0), path=True)), (1500, door()), (2000, door(False, (0, 1), False)),
+                           (2200, door(False, (1, 0), False)), (3000, door(fade=True, destroyed=True))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        fixtures = result["Scene"]["Statics"]
+        self.assertEqual([(s["X"], s["Y"], s["Z"], s["StartMs"]) for s in fixtures], [(10, 20, 5, 0)])
+        self.assertEqual(fixtures[0]["Moves"], [
+            [1000, 10, 20, 5, 0, 0, 0, 0, 0], [2000, 10, 20, 7, 0, 0, 0.5, 1, 2000],
+            [2200, 10, 20, 9, 0, 0, 1, 1, 2000], [3000, 10, 20, 9, 0, 0, 1, 2, 1500]])
+        self.assertEqual((fixtures[0]["Damage"], fixtures[0]["Solid"]), ([[1000, 0, 0], [3000, 1, 2]], True))
+
+    def test_fixtures_have_the_name_the_crosshair_shows(self):
+        # A station the server's sensors track: at 1 s its key has no name yet, so it goes by its datablock's; at 2 s the
+        # name comes, at 3 s the other team takes it. One without a key is no target.
+        def station(new=(), name=None, team=None):
+            w = BitWriter()
+            w.u(0, 2); w.flag(bool(new) or name is not None)  # no rates; events
+            if new:
+                w.flag(True); w.flag(False); w.u(1112 - 1024, 7); w.u(4, 6); w.u(1, 8); w.u(0, 8)  # the one StaticShape block
+                w.u(0, 8)
+                for text in ("M_station", "Station Supply Unit", "inventory_sta", ""): w.string(text)
+                w.u(0, 8 + 8 + 8 + 8 + 32 + 32 + 16 + 1 + 8 + 2)
+            if name is not None: w.flag(True); w.flag(False); w.u(1117 - 1024, 7); w.u(6, 7); w.string(name)
+            if new or name is not None: w.flag(False)
+            w.flag(False)  # no control
+            w.flag(True); w.flag(False); w.u(0, 3)
+            for index, x, key in new or ((3, None, None),):
+                w.flag(True); w.u(index, 3); w.flag(False)
+                if new: w.u(545, 10)
+                w.flag(team is not None)
+                if team is not None: w.u(team, 4); w.flag(False); w.flag(False)
+                for _ in range(3): w.flag(False)  # shield, threads, fade
+                w.flag(bool(new))
+                if new:
+                    for v in (x, 20, 5, 0, 0, 0): w.f32(v)
+                for _ in range(2): w.flag(False)  # damage, target
+                w.flag(bool(new))
+                if new:
+                    w.u(0, 2); w.flag(key is not None)
+                    if key is not None: w.u(key, 7)
+            w.flag(False)
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((1000, station(((3, 10, 6), (4, 50, None)), team=0)), (2000, station(name="Inventory Station")), (3000, station(team=1))):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        result = run_index(recording)
+        self.assertIsNone(result["Warning"])
+        self.assertEqual([(s["X"], s["Icon"], s["Targets"] and [(t["Ms"], t["Team"], t["Name"]) for t in s["Targets"]]) for s in result["Scene"]["Statics"]], [
+            (10, "M_station", [(1000, 0, "Station Supply Unit"), (2000, 0, "Inventory Station"), (3000, 1, "Inventory Station")]), (50, None, None)])
+
     def test_sounds_carry_their_range_and_place(self):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         def event(tag): w.flag(True); w.flag(False); w.u(tag - 1024, 7)
@@ -894,7 +1081,7 @@ class IndexTest(unittest.TestCase):
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 4, 1032); w.u(2, 5); w.string("MInfo"); w.string("Map1")
         ordered(w, 5, 1100); w.u(1, 7)  # PlayerRemove Bea
-        w.flag(False); w.flag(False); w.flag(False)
+        w.flag(False); write_sensed(w, (0, 5), (3, 2)); w.flag(False)
         packets.append((500, w.to_bytes()))
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 6, 1104)  # MissionReset
@@ -908,7 +1095,7 @@ class IndexTest(unittest.TestCase):
         packets.append((1100, w.to_bytes()))
         w = BitWriter(); w.u(0, 2); w.flag(True)
         ordered(w, 8, 1107); w.u(0, 12); w.u(0, 5); w.string("Ada blasts nobody.")
-        w.flag(False); w.flag(False)
+        w.flag(False); write_sensed(w, (0, 4))
         w.flag(True); w.flag(False); w.u(0, 3); explosion(w, 1, False); w.flag(False)
         packets.append((1500, w.to_bytes()))
         recording = bytearray(8)
@@ -935,6 +1122,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual([p["Name"] for p in result["Info"]["Players"]], ["Ada"])
         self.assertEqual([m["Name"] for m in result["Info"]["Missions"]], ["Map2"])
         self.assertEqual([m["Ms"] for m in result["Marks"] if m["Text"] == "Ada blasts nobody."], [500])
+        self.assertEqual(result["Scene"]["Sensed"], [[0, 0, 0, 0, 0], [500, 1, 0, 0, 2]])  # the whole list, not the change
 
     def test_clip_a_time_range(self):
         # 2 to 4 s of a match that went on from 0.1 to 6 s. The player and the recorder's control came before the cut and
@@ -962,6 +1150,29 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(actor["Name"], "Ada")
         self.assertEqual(actor["Samples"][-1][1:4], [15, 30, 12])
         self.assertEqual(result["Scene"]["Controls"][0][:6], [0, 0, 2, 15, 30, 12])
+
+    def test_sensed_players(self):
+        # The server sends whom the team's sensors see as changes to the bits, so a cut must bring the ones before it.
+        def sees(*changes):
+            w = BitWriter()
+            w.u(0, 2); w.flag(False)  # no rates or events
+            write_sensed(w, *changes)
+            w.flag(False)  # no ghosts
+            return w.to_bytes()
+        recording = bytearray(struct.pack("<II", 2048, 2049))
+        for ms, packet in ((100, scene_and_wire_packets()[0][1]), (1500, sees((0, 5), (3, 1 << 31), (4, 9))), (3000, sees((0, 4))),
+                           (6000, sees())):
+            recording.extend(struct.pack("<IBH", ms, 255, len(packet)) + packet)
+        recording.extend(struct.pack("<I", 0xffffffff))
+        project = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            source, clip = Path(folder) / "a.rec", Path(folder) / "b.rec"
+            source.write_bytes(recording)
+            subprocess.check_call(["dotnet", str(project / "bin/Release/net8.0/T1DemoStudio.dll"), "--clip", str(source), "2", "4", str(clip)])
+            cut = run_index(clip.read_bytes())
+        self.assertIsNone(cut["Warning"])
+        self.assertEqual(run_index(recording)["Scene"].get("Sensed"), [[100, 0, 0, 0, 0], [1500, 5, 0, 0, 1 << 31], [3000, 1, 0, 0, 1 << 31]])
+        self.assertEqual(cut["Scene"]["Sensed"], [[0, 0, 0, 0, 0], [1000, 1, 0, 0, 1 << 31]])
 
     def test_kill_prints(self):
         # A kill popup print goes in as its own packet before the first later record and reads back as a bottom print;

@@ -133,7 +133,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     break;
                 }
                 case 4:
-                    if (StaticBaseData(f)) NoCollision.Add((group, block));
+                    StaticBaseData(f, group, block);
                     break;
                 case 5:
                     Items[block] = ItemData(f);
@@ -166,14 +166,14 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     if (VersionMinor >= 2) f.U("v12", 8);
                     break;
                 case 7:
-                    StaticBaseData(f);
+                    StaticBaseData(f, group, block);
                     f.Flag("displace"); f.Flag("blockFwd"); f.Flag("blockBack");
                     // Stock slots: start, stop, run (a loop), blocked (door1/door2, elevator1/elevator2 + generator hum).
                     MoverSounds[block] = new[] { f.Block("sfx0", GSound), f.Block("sfx1", GSound), f.Block("sfx2", GSound), f.Block("sfx3", GSound) };
-                    f.F("speed");
+                    MoverSpeeds[block] = f.F("speed");
                     break;
                 case 8:
-                    SensorData(f);
+                    SensorData(f, group, block);
                     break;
                 case 9:
                     VehicleData(f, group, block);
@@ -202,7 +202,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
                     GameBaseData(f); f.S("fileName");
                     break;
                 case 19:
-                    SensorData(f);
+                    SensorData(f, group, block);
                     f.I("projType"); f.I("projData"); f.F("gunRange"); f.F("speed"); f.F("speedModifier"); f.F("fov");
                     // Stock slots: fire, activate (turretOn), deactivate (turretOff), turn (turretTurn).
                     TurretSounds[block] = new[] { f.Block("sfx0", GSound), f.Block("sfx1", GSound), f.Block("sfx2", GSound), f.Block("sfx3", GSound) };
@@ -266,6 +266,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             new System.Collections.Generic.Dictionary<(int, int), System.Collections.Generic.List<(string, int)>>();
         public readonly System.Collections.Generic.Dictionary<(int Group, int Block), int> ShapeAmbientSounds = new System.Collections.Generic.Dictionary<(int, int), int>();
         public readonly System.Collections.Generic.Dictionary<int, int[]> MoverSounds = new System.Collections.Generic.Dictionary<int, int[]>();
+        public readonly System.Collections.Generic.Dictionary<int, float> MoverSpeeds = new System.Collections.Generic.Dictionary<int, float>();
         public readonly System.Collections.Generic.Dictionary<int, int[]> TurretSounds = new System.Collections.Generic.Dictionary<int, int[]>();
 
         // Vehicle slots: fire, crash, mount, dismount, idle, move. A projectile's sound plays while it flies.
@@ -288,7 +289,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
         public bool SoundLoops(int soundBlock) =>
             SoundProfiles.TryGetValue(soundBlock, out int p) && SoundProfileFlags.TryGetValue(p, out int fl) && (fl & 2) != 0;
 
-        void GameBaseData(Fields f) { f.SI("mapFilter", 8); f.S("mapIcon"); f.S("description"); if (VersionMinor >= 2) f.S("v12"); }
+        void GameBaseData(Fields f) { f.SI("mapFilter", 8); _mapIcon = Str(f, "mapIcon"); f.S("description"); if (VersionMinor >= 2) f.S("v12"); }
 
         float ShapeBaseData(Fields f)
         {
@@ -307,19 +308,34 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
             return maxEnergy;
         }
 
-        bool StaticBaseData(Fields f)
+        void StaticBaseData(Fields f, int group, int block)
         {
             ShapeBaseData(f);
             _ambientSound = f.Block("ambient", GSound); f.Flag("translucent");
-            return f.Flag("noCollision");
+            if (f.Flag("noCollision")) NoCollision.Add((group, block));
+            Fixtures[(group, block)] = (_mapIcon, f.Description);
+        }
+
+        string _mapIcon;
+        // What the crosshair shows over a station, sensor or turret: its map icon and, without a name of its own, this one.
+        public readonly System.Collections.Generic.Dictionary<(int Group, int Block), (string Icon, string Description)> Fixtures =
+            new System.Collections.Generic.Dictionary<(int, int), (string, string)>();
+
+        // A fixture's name under the crosshair. Null for one the crosshair passes over: only sensors, turrets and what
+        // the server's sensors track (it sends that with its key in their name table) are targets.
+        public string TargetName(TribesGhost g)
+        {
+            if (g.SensorKey < 0 && g.Class != "Sensor" && g.Class != "Turret") return null;
+            string own = g.SensorKey < 0 ? null : targetNames[g.SensorKey];
+            return string.IsNullOrEmpty(own) ? Fixtures.TryGetValue((g.DataGroup, g.DataBlock), out var d) ? d.Description ?? "" : "" : own;
         }
 
         public readonly System.Collections.Generic.HashSet<(int Group, int Block)> NoCollision =
             new System.Collections.Generic.HashSet<(int, int)>();
 
-        void SensorData(Fields f)
+        void SensorData(Fields f, int group, int block)
         {
-            StaticBaseData(f);
+            StaticBaseData(f, group, block);
             f.I("range"); f.I("doppler"); f.Flag("supression"); f.Flag("pinger");
         }
 
@@ -355,7 +371,7 @@ namespace ArenaPrototype.MapCompatibility.Tribes.Wire
 
         void VehicleData(Fields f, int group, int block)
         {
-            StaticBaseData(f);
+            StaticBaseData(f, group, block);
             f.F("mass"); f.F("drag"); f.F("density"); f.F("maxSpeed"); f.F("minSpeed"); f.B("visibleDriver"); f.I("driverPose");
             var sfx = new int[6];
             for (int i = 0; i < 6; i++) sfx[i] = f.Block("sfx" + i, GSound);
